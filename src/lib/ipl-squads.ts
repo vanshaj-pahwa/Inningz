@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache';
 import { UPSTREAM_BASE_URL } from '@/lib/upstream';
 import { IPL_TEAMS } from '@/lib/ipl-teams';
 
@@ -63,11 +64,15 @@ async function loadSeries(seriesId: string, seriesSlug: string): Promise<TeamSqu
 }
 
 /** All ten squads for an IPL season, keyed by team code. Cached; never throws. */
+// Shared across server instances, so a cold start does not refetch ~11 pages per season.
+// Past seasons never change; the current one is refreshed twice a day.
+const sharedSeries = unstable_cache(loadSeries, ['ipl-squads-v1'], { revalidate: 12 * 60 * 60 });
+
 export function getIplSquads(seriesId: string, seriesSlug: string): Promise<TeamSquads> {
   const key = `${seriesId}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.squads;
-  const squads = loadSeries(seriesId, seriesSlug).catch((e) => {
+  const squads = sharedSeries(seriesId, seriesSlug).catch((e) => {
     console.error('[ipl-squads]', seriesId, e);
     cache.delete(key);
     return {} as TeamSquads;

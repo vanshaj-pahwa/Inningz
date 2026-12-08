@@ -1,18 +1,20 @@
 import { GeminiError } from '@/lib/ai/gemini';
 import { auctionPhase, getAuctionSeason, reportTtlMs } from '@/lib/ai/auction';
-import { getAuctionReport } from '@/lib/ai/auction-report';
+import { getAuctionReport, getAuctionReportCore } from '@/lib/ai/auction-report';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-export async function GET(_request: Request, { params }: { params: Promise<{ season: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ season: string }> }) {
   const { season: slug } = await params;
   const season = getAuctionSeason(slug);
   if (!season) return Response.json({ error: 'Unknown auction season.' }, { status: 404 });
 
   try {
-    const report = await getAuctionReport(season);
+    // ?faces=0: the AI text alone, so the page can paint before faces and live squads load.
+    const lite = new URL(request.url).searchParams.get('faces') === '0';
+    const report = lite ? await getAuctionReportCore(season) : await getAuctionReport(season);
     // The CDN keeps one copy for everyone for as long as the report is fresh,
     // so the AI runs once per period, not once per visitor or per instance.
     // While bidding is live the purses and squads change every few seconds.

@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { ArrowLeft, ArrowUpRight, ChevronDown } from 'lucide-react';
@@ -226,12 +226,10 @@ function LoadingState() {
   return (
     <div className="space-y-8" aria-busy="true">
       <p className="text-sm text-muted-foreground">
-        Gathering the latest auction news and analysing all ten squads. The first load of the day can take a minute or two.
+        Inningz AI is reading the latest auction news and sizing up all ten squads. Use the live tracker above meanwhile; this fills in on its own.
       </p>
-      <div className="space-y-3">
-        <Skeleton className="h-10 w-3/4 md:w-1/2" />
-        <Skeleton className="h-4 w-full max-w-2xl" />
-        <Skeleton className="h-4 w-5/6 max-w-2xl" />
+      <div className="flex gap-3 overflow-hidden">
+        {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-44 w-56 shrink-0 rounded-2xl" />)}
       </div>
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-64 rounded-2xl" />)}
@@ -256,21 +254,28 @@ function IplAuction({ season }: { season: AuctionSeason }) {
   const [error, setError] = useState('');
   const [teamFilter, setTeamFilter] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  // Once the full report (faces, live squads) is in, a late lite answer must not replace it.
+  const fullRef = useRef(false);
+
+  const load = useCallback(async (full = true) => {
     try {
-      const res = await fetch(`/api/ai/ipl/${season.slug}/auction`);
+      const res = await fetch(`/api/ai/ipl/${season.slug}/auction${full ? '' : '?faces=0'}`);
       const json: ReportResponse = await res.json();
       if (!res.ok || json.error) throw new Error(json.error || 'AI is unavailable right now.');
+      if (!full && fullRef.current) return;
+      if (full) fullRef.current = true;
       setReport(json);
       setError('');
     } catch (e) {
-      setError((e as Error).message);
+      // A failed lite request is fine as long as the full one lands.
+      if (full || !fullRef.current) setError((e as Error).message);
     }
   }, [season.slug]);
 
-  // Fetched on the client after the page shell renders: the first AI build of
-  // a season can take a minute or two, and the page must never block on it.
-  useEffect(() => { load(); }, [load]);
+  // Paint in layers: the page shell and live tracker render at once; the AI
+  // text (lite) lands next, then faces and live squads (full). Both start
+  // together, and the slow first AI build of a season never blocks the page.
+  useEffect(() => { load(false); load(true); }, [load]);
 
   // While bidding is live (or a fresh report is building), poll, but only
   // while the browser tab is actually visible.
@@ -308,18 +313,42 @@ function IplAuction({ season }: { season: AuctionSeason }) {
     </div>
   );
 
+  // Live tracker: real bids from the auction feed, no AI, so it never waits for the report.
+  const tracker = (
+    <Section id="tracker" kicker="Auction tracker" title={report?.phase === 'post' ? 'Every sale' : 'Live bids and sold players'} dek="Filter by team, role, status or country. Tap a player for their profile.">
+      <AuctionTracker
+        slug={season.slug}
+        venue={season.venue}
+        dateLabel={new Date(`${season.date}T00:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long' })}
+      />
+    </Section>
+  );
+
   if (!report) {
     return (
-      <div className="space-y-6">
-        {kicker}
-        <h1 className="font-display text-3xl md:text-5xl tracking-tight">{season.name} Auction</h1>
-        {error ? (
-          <div className="surface-card p-6">
-            <p className="text-sm text-muted-foreground">{error}</p>
-            <button onClick={() => { setError(''); load(); }} className="mt-4 px-4 py-2 rounded-xl border border-border text-sm font-medium hover:bg-muted">Try again</button>
-          </div>
-        ) : <LoadingState />}
-      </div>
+      <article>
+        <header className="pb-8 md:pb-12">
+          {kicker}
+          <h1 className="font-display text-3xl md:text-[52px] md:leading-[1.05] tracking-tight mt-4 max-w-4xl text-foreground">{season.name} Auction</h1>
+          {!error && (
+            <div className="mt-5 space-y-2.5 max-w-3xl" aria-busy="true">
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-11/12" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          )}
+          <div className="mt-6"><Ribbon /></div>
+        </header>
+        {tracker}
+        <Section id="analysis" kicker="Inningz AI" title="Team analysis">
+          {error ? (
+            <div className="surface-card p-6">
+              <p className="text-sm text-muted-foreground">{error}</p>
+              <button onClick={() => { setError(''); load(false); load(true); }} className="mt-4 px-4 py-2 rounded-xl border border-border text-sm font-medium hover:bg-muted">Try again</button>
+            </div>
+          ) : <LoadingState />}
+        </Section>
+      </article>
     );
   }
 
@@ -344,14 +373,7 @@ function IplAuction({ season }: { season: AuctionSeason }) {
         <div className="mt-6"><Ribbon /></div>
       </header>
 
-      {/* Live tracker: real bids from the auction feed, no AI */}
-      <Section id="tracker" kicker="Auction tracker" title={report.phase === 'post' ? 'Every sale' : 'Live bids and sold players'} dek="Filter by team, role, status or country. Tap a player for their profile.">
-        <AuctionTracker
-          slug={season.slug}
-          venue={season.venue}
-          dateLabel={new Date(`${season.date}T00:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long' })}
-        />
-      </Section>
+      {tracker}
 
       {/* Players first: faces are the quickest way into the story */}
       {report.topBuys.length > 0 ? (

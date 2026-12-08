@@ -1,6 +1,4 @@
-import { readFile, writeFile } from 'fs/promises';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { unstable_cache } from 'next/cache';
 import { generateJson, researchWithSources, GeminiError } from './gemini';
 import { auctionPhase, reportTtlMs, stripBoxLabel, todayIST, type AuctionSeason } from './auction';
 import type { AuctionReport, AuctionTeam, PlayerRef } from './types';
@@ -135,26 +133,12 @@ const store = globalThis as unknown as { __iplAuction?: { cache: Map<string, Auc
 store.__iplAuction ??= { cache: new Map(), inflight: new Map() };
 const { cache, inflight } = store.__iplAuction;
 
-// Disk copy, so a restart or a cold serverless instance reuses the last report
-// instead of paying for another 2-minute AI build. (/tmp on Vercel: per instance.)
-const diskPath = (slug: string) => join(tmpdir(), `inningz-ipl-auction-${slug}.json`);
-
-async function loadFromDisk(slug: string): Promise<AuctionReport | null> {
-  try {
-    const r = JSON.parse(await readFile(diskPath(slug), 'utf8')) as AuctionReport;
-    return r && Array.isArray(r.teams) && typeof r.generatedAt === 'number' ? r : null;
-  } catch {
-    return null;
-  }
-}
-
 function refresh(season: AuctionSeason): Promise<AuctionReport> {
   let p = inflight.get(season.slug);
   if (!p) {
     p = build(season)
       .then((r) => {
         cache.set(season.slug, r);
-        writeFile(diskPath(season.slug), JSON.stringify(r)).catch((e) => console.warn('[ipl-auction] could not save report', e));
         return r;
       })
       .finally(() => inflight.delete(season.slug));
@@ -167,19 +151,44 @@ function refresh(season: AuctionSeason): Promise<AuctionReport> {
  * Returns the season's report. With a cached copy it answers instantly (and
  * revalidates in the background if stale); otherwise it waits for the first build.
  */
+/**
+ * The report shared by every server instance (Next.js data cache; on Vercel
+ * it outlives a cold start). One AI build per period, for everyone: a stale
+ * entry is served at once while Next.js rebuilds it in the background.
+ */
+function sharedReport(season: AuctionSeason): Promise<AuctionReport> {
+  const phase = auctionPhase(season);
+  return unstable_cache(() => refresh(season), ['ipl-auction-report-v1', season.slug, phase], {
+    revalidate: Math.floor(reportTtlMs(phase) / 1000),
+    tags: [`ipl-auction-${season.slug}`],
+  })();
+}
+
+const isFresh = (r: AuctionReport, season: AuctionSeason) => {
+  const phase = auctionPhase(season);
+  return r.phase === phase && Date.now() - r.generatedAt < reportTtlMs(phase);
+};
+
+/** The AI report alone, without faces or live squads: the fastest thing to paint. */
+export async function getAuctionReportCore(season: AuctionSeason): Promise<AuctionReport & { refreshing: boolean }> {
+  let r = cache.get(season.slug);
+  if (!r || !isFresh(r, season)) {
+    try {
+      r = await sharedReport(season);
+      cache.set(season.slug, r);
+    } catch (e) {
+      // Shared cache unavailable or the build failed: fall back to what this instance has.
+      if (!r) throw e;
+      console.error('[ipl-auction] shared report failed', e);
+    }
+  }
+  return { ...r, refreshing: !isFresh(r, season) };
+}
+
+/** The full report: AI analysis plus faces, live purses and squads. */
 export async function getAuctionReport(season: AuctionSeason): Promise<AuctionReport & { refreshing: boolean }> {
-  let cached = cache.get(season.slug);
-  if (!cached) {
-    const saved = await loadFromDisk(season.slug);
-    if (saved) cache.set(season.slug, (cached = saved));
-  }
-  if (cached) {
-    const phase = auctionPhase(season);
-    const fresh = cached.phase === phase && Date.now() - cached.generatedAt < reportTtlMs(phase);
-    if (!fresh) refresh(season).catch((e) => console.error('[ipl-auction] background refresh failed', e));
-    return { ...(await withFaces(cached, season)), refreshing: !fresh };
-  }
-  return { ...(await withFaces(await refresh(season), season)), refreshing: false };
+  const { refreshing, ...core } = await getAuctionReportCore(season);
+  return { ...(await withFaces(core, season)), refreshing };
 }
 
 /** The cached report if one exists; never starts a (slow) build. */
