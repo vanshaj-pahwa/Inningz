@@ -1,0 +1,210 @@
+// Thin Gemini REST client. Server-only: the API key never reaches the browser.
+
+const MODEL = process.env.GEMINI_MODEL || 'gemini-4-neon';
+const THINKING_LEVEL = process.env.GEMINI_THINKING_LEVEL || 'low';
+/** Model for interactive chat. Defaults to the main model; set GEMINI_CHAT_MODEL for a faster one. */
+export const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || MODEL;
+const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+export type ChatTurn = { role: 'user' | 'model'; text: string };
+
+export class GeminiError extends Error {
+  constructor(message: string, public status = 502) {
+    super(message);
+  }
+}
+
+function apiKey(): string {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new GeminiError('AI is not configured on the server.', 500);
+  return key;
+}
+
+async function call(
+  method: 'streamGenerateContent?alt=sse' | 'generateContent',
+  system: string,
+  turns: ChatTurn[],
+  extraConfig: Record<string, unknown> = {},
+  search = false,
+  model = MODEL
+): Promise<Response> {
+  const send = (withThinking: boolean) =>
+    fetch(`${BASE}/${encodeURIComponent(model)}:${method}`, {
+      method: 'POST',
+      // A stuck request should fail fast instead of holding the page for minutes.
+      signal: AbortSignal.timeout(method === 'generateContent' ? 150_000 : 90_000),
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey() },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: turns.map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
+        // Google Search grounding: lets the model pull fresh facts (e.g. auction news).
+        ...(search ? { tools: [{ google_search: {} }] } : {}),
+        generationConfig: {
+          temperature: 0.7,
+          ...extraConfig,
+          ...(withThinking ? { thinkingConfig: { thinkingLevel: THINKING_LEVEL } } : {}),
+        },
+      }),
+    });
+
+  let res: Response;
+  try {
+    res = await send(true);
+    // A model that doesn't know thinkingConfig answers 400; retry without it.
+    if (res.status === 400) res = await send(false);
+  } catch (e) {
+    console.error('[gemini] request failed', (e as Error).name, (e as Error).message);
+    throw new GeminiError('AI took too long to answer. Please try again.', 504);
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    console.error('[gemini]', res.status, detail.slice(0, 500));
+    throw new GeminiError(
+      res.status === 429
+        ? 'AI is busy right now. Try again in a minute.'
+        : 'AI is unavailable right now. Please try again.'
+    );
+  }
+  return res;
+}
+
+type Part = { text?: string; thought?: boolean };
+export type Source = { title: string; url: string };
+
+/** Marker the streaming route appends before a JSON list of sources. */
+export const SOURCES_MARKER = '\n\n[[SOURCES]]';
+
+function sourcesFrom(candidate: unknown): Source[] {
+  const chunks = (candidate as { groundingMetadata?: { groundingChunks?: { web?: { title?: string; uri?: string } }[] } })
+    ?.groundingMetadata?.groundingChunks || [];
+  const seen = new Set<string>();
+  const out: Source[] = [];
+  for (const c of chunks) {
+    const url = c.web?.uri;
+    const title = c.web?.title || '';
+    if (!url || seen.has(title || url)) continue;
+    seen.add(title || url);
+    out.push({ title: title || new URL(url).hostname, url });
+  }
+  return out.slice(0, 8);
+}
+
+/** Streams the answer as plain UTF-8 text, dropping any "thought" parts. */
+export async function streamGemini(
+  system: string,
+  turns: ChatTurn[],
+  opts: { search?: boolean; model?: string } = {}
+): Promise<ReadableStream<Uint8Array>> {
+  const res = await call('streamGenerateContent?alt=sse', system, turns, {}, opts.search, opts.model);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let buffer = '';
+      let sources: Source[] = [];
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nl: number;
+          while ((nl = buffer.indexOf('\n')) !== -1) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (!line.startsWith('data:')) continue;
+            try {
+              const evt = JSON.parse(line.slice(5));
+              const cand = evt?.candidates?.[0];
+              const parts: Part[] = cand?.content?.parts || [];
+              for (const p of parts) if (p.text && !p.thought) controller.enqueue(encoder.encode(p.text));
+              const found = sourcesFrom(cand);
+              if (found.length) sources = found;
+            } catch {
+              // skip a malformed event
+            }
+          }
+        }
+      } catch (e) {
+        console.error('[gemini] stream error', e);
+      } finally {
+        if (opts.search && sources.length) {
+          controller.enqueue(encoder.encode(SOURCES_MARKER + JSON.stringify(sources)));
+        }
+        controller.close();
+      }
+    },
+    cancel() {
+      reader.cancel().catch(() => {});
+    },
+  });
+}
+
+/**
+ * Plain-text answer grounded in Google Search, plus the sources it used.
+ * Keep the prompt short and research-only: long, output-heavy instructions
+ * make the model answer from memory instead of searching.
+ */
+export async function researchWithSources(
+  system: string,
+  prompt: string
+): Promise<{ text: string; sources: Source[]; searched: boolean }> {
+  const res = await call('generateContent', system, [{ role: 'user', text: prompt }], { temperature: 0.2 }, true);
+  const json = await res.json();
+  const cand = json?.candidates?.[0];
+  const parts: Part[] = cand?.content?.parts || [];
+  return {
+    text: parts.filter((p) => !p.thought).map((p) => p.text || '').join('').trim(),
+    sources: sourcesFrom(cand),
+    searched: !!cand?.groundingMetadata?.webSearchQueries?.length,
+  };
+}
+
+/** One-shot call that returns parsed JSON (Gemini JSON mode). */
+export async function generateJson<T>(system: string, prompt: string): Promise<T> {
+  return (await generateJsonWithSources<T>(system, prompt)).data;
+}
+
+/** JSON mode, optionally grounded in Google Search; returns the cited sources too. */
+export async function generateJsonWithSources<T>(
+  system: string,
+  prompt: string,
+  opts: { search?: boolean } = {}
+): Promise<{ data: T; sources: Source[] }> {
+  const res = await call(
+    'generateContent',
+    system,
+    [{ role: 'user', text: prompt }],
+    // JSON mode makes the model skip Google Search, so with search on we ask
+    // for JSON in plain text and extract it ourselves.
+    opts.search ? { temperature: 0.6 } : { responseMimeType: 'application/json', temperature: 0.6 },
+    opts.search
+  );
+  const json = await res.json();
+  const cand = json?.candidates?.[0];
+  const parts: Part[] = cand?.content?.parts || [];
+  let text = parts.filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
+  // Plain-text answers may fence the JSON or wrap it in a sentence.
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start !== -1 && end > start) text = text.slice(start, end + 1);
+  try {
+    return { data: JSON.parse(text) as T, sources: sourcesFrom(cand) };
+  } catch {
+    throw new GeminiError('AI returned an unreadable answer. Please try again.');
+  }
+}
+
+// Best-effort per-IP limiter so a public deploy can't drain the key. In-memory,
+// so it resets per server instance; use a real limiter for heavy traffic.
+const hits = new Map<string, number[]>();
+export function rateLimited(request: Request, bucket: string, max: number, windowMs = 10 * 60 * 1000): boolean {
+  const ip = request.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'local';
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const recent = (hits.get(key) || []).filter((t) => now - t < windowMs);
+  recent.push(now);
+  hits.set(key, recent);
+  return recent.length > max;
+}

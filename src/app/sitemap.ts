@@ -1,5 +1,6 @@
 import type { MetadataRoute } from 'next';
 import { SITE_URL } from '@/lib/seo';
+import { AUCTION_SEASONS, CURRENT_AUCTION_SEASON, auctionHref } from '@/lib/ai/auction';
 import { buildMatchHref, buildNewsHref, buildSeriesHref } from '@/lib/utils';
 import {
   getLiveMatches, getRecentMatches, getUpcomingMatches, getCricketNews,
@@ -18,6 +19,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: abs('/'), lastModified: now, changeFrequency: 'hourly', priority: 1 },
     { url: abs('/news'), lastModified: now, changeFrequency: 'hourly', priority: 0.8 },
     { url: abs('/rankings'), lastModified: now, changeFrequency: 'daily', priority: 0.6 },
+    ...Object.keys(AUCTION_SEASONS).map((slug) => ({
+      url: abs(auctionHref(slug)),
+      lastModified: now,
+      changeFrequency: 'daily' as const,
+      priority: slug === CURRENT_AUCTION_SEASON ? 0.8 : 0.4,
+    })),
   ];
 
   // Every dynamic source is best-effort: a scrape failure must degrade the

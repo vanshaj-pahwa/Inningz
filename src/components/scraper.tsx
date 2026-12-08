@@ -109,6 +109,7 @@ const MatchGraphs = dynamic(() => import('./match-graphs'), {
     loading: () => <GraphsSkeleton />,
 });
 import { CommandPaletteTrigger } from './command-palette';
+import AskInningz from './ask-inningz';
 
 type LastEventType = {
     text: string;
@@ -1983,6 +1984,19 @@ export default function ScoreDisplay({ matchId }: { matchId: string }) {
                     </motion.div>
                 )}
             </div>
+
+            {/* Ask Inningz: AI analyst grounded in this match's data */}
+            {data && !notStarted && (
+                <AskInningz
+                    matchId={matchId}
+                    matchTitle={data.title}
+                    live={!!data.status && isLive(data.status)}
+                    onOpenReport={() => {
+                        setView('graphs');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                />
+            )}
 
             {/* Player Profile Dialog */}
             <Dialog open={!!selectedProfileId} onOpenChange={handleDialogOpenChange}>

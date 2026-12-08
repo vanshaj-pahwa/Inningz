@@ -64,31 +64,25 @@ export default function PlayerProfileDisplay({ profile }: { profile: PlayerProfi
                                     </h3>
                                 </div>
                                 <div className="p-6">
-                                    <dl className="space-y-4">
-                                        <div className="flex justify-between items-start">
-                                            <dt className="text-sm text-muted-foreground">Born</dt>
-                                            <dd className="text-sm font-semibold text-foreground text-right">{info.personal.born}</dd>
-                                        </div>
-                                        <div className="flex justify-between items-start">
-                                            <dt className="text-sm text-muted-foreground">Birth Place</dt>
-                                            <dd className="text-sm font-semibold text-foreground text-right max-w-[60%]">{info.personal.birthPlace}</dd>
-                                        </div>
+                                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3.5">
+                                        <dt className="text-sm text-muted-foreground whitespace-nowrap">Born</dt>
+                                        <dd className="text-sm font-semibold text-foreground text-right [text-wrap:balance]">{info.personal.born}</dd>
+                                        <dt className="text-sm text-muted-foreground whitespace-nowrap">Birth Place</dt>
+                                        <dd className="text-sm font-semibold text-foreground text-right [text-wrap:balance]">{info.personal.birthPlace}</dd>
                                         {info.personal.height !== '--' && (
-                                            <div className="flex justify-between items-start">
-                                                <dt className="text-sm text-muted-foreground">Height</dt>
-                                                <dd className="text-sm font-semibold text-foreground">{info.personal.height}</dd>
-                                            </div>
+                                            <>
+                                                <dt className="text-sm text-muted-foreground whitespace-nowrap">Height</dt>
+                                                <dd className="text-sm font-semibold text-foreground text-right [text-wrap:balance]">{info.personal.height}</dd>
+                                            </>
                                         )}
-                                        <div className="pt-3 border-t border-border/30"></div>
-                                        <div className="flex justify-between items-start">
-                                            <dt className="text-sm text-muted-foreground">Batting Style</dt>
-                                            <dd className="text-sm font-semibold text-foreground text-right">{info.personal.battingStyle}</dd>
-                                        </div>
+                                        <div className="col-span-2 my-1 border-t border-border/30" />
+                                        <dt className="text-sm text-muted-foreground whitespace-nowrap">Batting Style</dt>
+                                        <dd className="text-sm font-semibold text-foreground text-right [text-wrap:balance]">{info.personal.battingStyle}</dd>
                                         {info.personal.bowlingStyle !== '--' && (
-                                            <div className="flex justify-between items-start">
-                                                <dt className="text-sm text-muted-foreground">Bowling Style</dt>
-                                                <dd className="text-sm font-semibold text-foreground text-right">{info.personal.bowlingStyle}</dd>
-                                            </div>
+                                            <>
+                                                <dt className="text-sm text-muted-foreground whitespace-nowrap">Bowling Style</dt>
+                                                <dd className="text-sm font-semibold text-foreground text-right [text-wrap:balance]">{info.personal.bowlingStyle}</dd>
+                                            </>
                                         )}
                                     </dl>
                                 </div>
