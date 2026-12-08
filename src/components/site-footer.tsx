@@ -28,10 +28,13 @@ export type SiteFooterProps = {
    *  pages can drop one that's already the page's own subject matter (e.g.
    *  hide `news` on `/news` because those anchors are already in view). */
   sections?: Array<'matches' | 'teams' | 'news'>;
+  /** Less space above the footer, for pages that already end with their own footnote. */
+  compact?: boolean;
 };
 
 export default async function SiteFooter({
   sections = ['matches', 'teams', 'news'],
+  compact = false,
 }: SiteFooterProps) {
   const [live, recent, upcoming, teams, news] = await Promise.allSettled([
     sections.includes('matches') ? getLiveMatches() : Promise.resolve(null),
@@ -80,9 +83,9 @@ export default async function SiteFooter({
   return (
     <footer
       aria-label="Site footer"
-      className="mt-16 md:mt-24 border-t border-border/40 bg-muted/[0.03]"
+      className={`${compact ? 'mt-6 md:mt-10' : 'mt-16 md:mt-24'} border-t border-border/40 bg-muted/[0.03]`}
     >
-      <div className="max-w-7xl mx-auto px-4 md:px-6 pt-12 md:pt-16 pb-8 md:pb-10 space-y-10 md:space-y-12">
+      <div className={`max-w-7xl mx-auto px-4 md:px-6 ${compact ? 'pt-8 md:pt-12' : 'pt-12 md:pt-16'} pb-8 md:pb-10 space-y-10 md:space-y-12`}>
         {/* Brand row: logo + tagline on the left, Source-on-GitHub CTA on
             the right. Anchors the footer as brand chrome, not link soup. */}
         <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-6">

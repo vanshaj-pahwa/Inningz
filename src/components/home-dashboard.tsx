@@ -20,6 +20,7 @@ import FavoritesSection from '@/components/favorites-section';
 import { SeriesCard } from '@/components/series-schedule';
 import { usePlayerProfile } from '@/contexts/player-profile-context';
 import { motion } from 'framer-motion';
+import IplAuctionCta from './ipl-auction-cta';
 import { ArrowRight, Tv, ChevronLeft, ChevronRight } from 'lucide-react';
 
 type RankingCategory = 'batting' | 'bowling' | 'all-rounder';
@@ -231,6 +232,9 @@ export default function HomeDashboard() {
           <MatchCarousel matches={topMatches} />
         </section>
       ) : null}
+
+      {/* === IPL AUCTION (seasonal CTA) === */}
+      <IplAuctionCta />
 
       {/* === RECENT (carousel) === */}
       {loading ? (

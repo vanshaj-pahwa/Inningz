@@ -40,10 +40,13 @@ import WormChart from './graphs/worm-chart';
 import MatchupsSection from './report/matchups-section';
 import VenueSection from './report/venue-section';
 import AllPlayersSection from './report/all-players-section';
+import TurningPointsSection from './report/turning-points-section';
+import type { TurningPoint } from '@/lib/ai/types';
 
-type SectionId = 'winProb' | 'runRate' | 'worm' | 'overs' | 'partnerships' | 'ballMap' | 'matchups' | 'venue' | 'players';
+type SectionId = 'turningPoints' | 'winProb' | 'runRate' | 'worm' | 'overs' | 'partnerships' | 'ballMap' | 'matchups' | 'venue' | 'players';
 
 const SECTIONS: { id: SectionId; label: string; subtitle: string }[] = [
+  { id: 'turningPoints', label: 'Turning Points', subtitle: 'The moments that decided it, read by AI.' },
   { id: 'winProb', label: 'Win Probability', subtitle: 'How the match tilted, over by over.' },
   { id: 'runRate', label: 'Run Rate', subtitle: 'Scoring pace over the innings.' },
   { id: 'worm', label: 'Worm', subtitle: 'Cumulative runs side-by-side.' },
@@ -99,6 +102,29 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
 
   const sectionRefs = useRef<Map<SectionId, HTMLElement>>(new Map());
 
+  // AI turning points. Not part of the eager on-mount fetch below: it costs an
+  // AI call, so it only runs once the section is actually scrolled into view.
+  const [turning, setTurning] = useState<{ points: TurningPoint[] | null; loading: boolean; error: string }>({
+    points: null, loading: false, error: '',
+  });
+  const loadTurningPoints = useCallback(async (quiet = false) => {
+    if (!quiet) setTurning((t) => ({ ...t, loading: true, error: '' }));
+    try {
+      const res = await fetch(`/api/ai/turning-points?matchId=${encodeURIComponent(matchId)}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'AI is unavailable right now.');
+      setTurning({ points: json.points || [], loading: false, error: '' });
+    } catch (e) {
+      // A failed background refresh keeps the points already on screen.
+      setTurning((t) => (quiet && t.points ? t : { points: t.points, loading: false, error: (e as Error).message }));
+    }
+  }, [matchId]);
+  const fetchTurningPoints = useCallback(() => {
+    if (fetched.current.has('turningPoints')) return;
+    fetched.current.add('turningPoints');
+    loadTurningPoints();
+  }, [loadTurningPoints]);
+
   // Fetchers — called by each section on first visibility
   const fetchWinProb = useCallback(async () => {
     if (fetched.current.has('winProb')) return;
@@ -151,7 +177,10 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
       const wp = await getWinProbHistory(matchId);
       if (wp.success && wp.data) setWinProbData(wp.data);
     }
-  }, [matchId]);
+    // Server caches by match progress, so this only costs an AI call when
+    // something new has happened.
+    if (fetched.current.has('turningPoints')) loadTurningPoints(true);
+  }, [matchId, loadTurningPoints]);
 
   const fetchPartnerships = useCallback(async () => {
     if (fetched.current.has('partnerships')) return;
@@ -291,6 +320,7 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
 
   const overDataShown = !tried.overData || overDataLoading || overInnings.length > 0;
   const show: Record<SectionId, boolean> = {
+    turningPoints: true,
     winProb: !!(!tried.winProb || winProbLoading || winProbData),
     runRate: overDataShown,
     worm: overDataShown,
@@ -324,16 +354,43 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         </div>
       )}
       <div>
+        <GraphSection
+          id="turningPoints"
+          section={SECTIONS[0]}
+          sectionRefs={sectionRefs}
+          onFirstView={fetchTurningPoints}
+          loading={!turning.points && !turning.error}
+          onShare={turning.points?.length ? () => setShareState({
+            sectionLabel: SECTIONS[0].label,
+            sectionSubtitle: SECTIONS[0].subtitle,
+            chart: <TurningPointsSection points={turning.points!} teamColors={teamColorMap} compact />,
+          }) : undefined}
+        >
+          {turning.points ? (
+            <TurningPointsSection points={turning.points} teamColors={teamColorMap} live={live} />
+          ) : (
+            <div className="py-6 text-center text-sm text-muted-foreground">
+              <p>{turning.error}</p>
+              <button
+                onClick={() => loadTurningPoints()}
+                className="mt-3 px-3 py-1.5 rounded-lg border border-border text-xs font-medium hover:bg-muted transition-colors"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+        </GraphSection>
+
         {(!tried.winProb || winProbLoading || winProbData) && (
           <GraphSection
             id="winProb"
-            section={SECTIONS[0]}
+            section={SECTIONS[1]}
             sectionRefs={sectionRefs}
             onFirstView={fetchWinProb}
             loading={!tried.winProb || winProbLoading}
             onShare={winProbColored ? () => setShareState({
-              sectionLabel: SECTIONS[0].label,
-              sectionSubtitle: SECTIONS[0].subtitle,
+              sectionLabel: SECTIONS[1].label,
+              sectionSubtitle: SECTIONS[1].subtitle,
               chart: <WinProbabilityChart data={winProbColored} />,
             }) : undefined}
           >
@@ -344,13 +401,13 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.overData || overDataLoading || overInnings.length > 0) && (
           <GraphSection
             id="runRate"
-            section={SECTIONS[1]}
+            section={SECTIONS[2]}
             sectionRefs={sectionRefs}
             onFirstView={fetchOverData}
             loading={!tried.overData || overDataLoading}
             onShare={overInnings.length > 0 ? () => setShareState({
-              sectionLabel: SECTIONS[1].label,
-              sectionSubtitle: SECTIONS[1].subtitle,
+              sectionLabel: SECTIONS[2].label,
+              sectionSubtitle: SECTIONS[2].subtitle,
               chart: <RunRateChart allInnings={overInnings} teamColorMap={teamColorMap} />,
             }) : undefined}
           >
@@ -361,13 +418,13 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.overData || overDataLoading || overInnings.length > 0) && (
           <GraphSection
             id="worm"
-            section={SECTIONS[2]}
+            section={SECTIONS[3]}
             sectionRefs={sectionRefs}
             onFirstView={fetchOverData}
             loading={!tried.overData || overDataLoading}
             onShare={overInnings.length > 0 ? () => setShareState({
-              sectionLabel: SECTIONS[2].label,
-              sectionSubtitle: SECTIONS[2].subtitle,
+              sectionLabel: SECTIONS[3].label,
+              sectionSubtitle: SECTIONS[3].subtitle,
               chart: <WormChart allInnings={overInnings} teamColorMap={teamColorMap} />,
             }) : undefined}
           >
@@ -378,7 +435,7 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.overData || overDataLoading || overInnings.length > 0) && (
           <GraphSection
             id="overs"
-            section={SECTIONS[3]}
+            section={SECTIONS[4]}
             sectionRefs={sectionRefs}
             onFirstView={fetchOverData}
             loading={!tried.overData || overDataLoading}
@@ -389,8 +446,8 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
             selectedInnings={selectedOversInn}
             onInningsChange={setSelectedOversInn}
             onShare={overData.has(selectedOversInn) ? () => setShareState({
-              sectionLabel: SECTIONS[3].label,
-              sectionSubtitle: SECTIONS[3].subtitle,
+              sectionLabel: SECTIONS[4].label,
+              sectionSubtitle: SECTIONS[4].subtitle,
               inningsLabel: inningsLabel(selectedOversInn, overData.get(selectedOversInn)?.teamName),
               chart: <OverByOverChart data={overData.get(selectedOversInn)!} />,
             }) : undefined}
@@ -402,7 +459,7 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.partnerships || partnershipsLoading || (partnershipData && partnershipData.length > 0)) && (
           <GraphSection
             id="partnerships"
-            section={SECTIONS[4]}
+            section={SECTIONS[5]}
             sectionRefs={sectionRefs}
             onFirstView={fetchPartnerships}
             loading={!tried.partnerships || partnershipsLoading}
@@ -415,8 +472,8 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
             onShare={partnershipData && partnershipData.find((p) => p.inningsId === selectedPshipInn) ? () => {
               const p = partnershipData.find((x) => x.inningsId === selectedPshipInn)!;
               setShareState({
-                sectionLabel: SECTIONS[4].label,
-                sectionSubtitle: SECTIONS[4].subtitle,
+                sectionLabel: SECTIONS[5].label,
+                sectionSubtitle: SECTIONS[5].subtitle,
                 inningsLabel: inningsLabel(selectedPshipInn, p.teamShortName || p.teamName),
                 chart: <PartnershipsChart data={p} />,
               });
@@ -431,7 +488,7 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.ballMap || (ballMapLoading.get(selectedBallMapInn) ?? false) || ballMapData.size > 0) && (
           <GraphSection
             id="ballMap"
-            section={SECTIONS[5]}
+            section={SECTIONS[6]}
             sectionRefs={sectionRefs}
             onFirstView={() => {
               fetched.current.add('ballMap-section-visible');
@@ -459,8 +516,8 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
                 ?? partnershipData?.find((p) => p.inningsId === selectedBallMapInn)?.teamShortName
                 ?? partnershipData?.find((p) => p.inningsId === selectedBallMapInn)?.teamName;
               setShareState({
-                sectionLabel: SECTIONS[5].label,
-                sectionSubtitle: SECTIONS[5].subtitle,
+                sectionLabel: SECTIONS[6].label,
+                sectionSubtitle: SECTIONS[6].subtitle,
                 inningsLabel: inningsLabel(selectedBallMapInn, teamName),
                 chart: <BallMap data={ballMapData.get(selectedBallMapInn)!} />,
               });
@@ -473,7 +530,7 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.matchups || matchupsLoading || (matchupsData && matchupsData.cards.length > 0)) && (
           <GraphSection
             id="matchups"
-            section={SECTIONS[6]}
+            section={SECTIONS[7]}
             sectionRefs={sectionRefs}
             onFirstView={fetchMatchups}
             loading={!tried.matchups || matchupsLoading}
@@ -486,7 +543,7 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.venue || venueLoading || venueData) && (
           <GraphSection
             id="venue"
-            section={SECTIONS[7]}
+            section={SECTIONS[8]}
             sectionRefs={sectionRefs}
             onFirstView={fetchVenue}
             loading={!tried.venue || venueLoading}
@@ -499,7 +556,7 @@ export default function MatchGraphs({ matchId, initialTab, matchTitle = '', seri
         {(!tried.allPlayers || allPlayersLoading || (allPlayersData && allPlayersData.playersByRole.length > 0)) && (
           <GraphSection
             id="players"
-            section={SECTIONS[8]}
+            section={SECTIONS[9]}
             sectionRefs={sectionRefs}
             onFirstView={fetchAllPlayers}
             loading={!tried.allPlayers || allPlayersLoading}
