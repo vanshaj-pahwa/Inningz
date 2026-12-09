@@ -747,10 +747,16 @@ export async function getCricketNews(): Promise<{ success: boolean; data?: NewsF
         // upstream fetch + parse. Failures are swallowed — we're just filling
         // the cache, and the list page has already returned to the caller.
         if (data?.items?.length) {
-            const topTen = data.items.slice(0, 10).filter(i => i.slug);
-            Promise.allSettled(topTen.map(item =>
-                getCricketNewsArticleCached(item.id, item.slug)()
-            )).catch(() => {});
+            // Build the bodies of the top stories in the background (reader
+            // service, cached for a week), two at a time to stay inside the
+            // reader's rate limit. A click from the list then opens instantly.
+            const top = data.items.slice(0, 8).filter(i => i.slug);
+            const { getNewsBody } = await import('@/lib/news-body');
+            (async () => {
+                for (let i = 0; i < top.length; i += 2) {
+                    await Promise.allSettled(top.slice(i, i + 2).map(item => getNewsBody(item.id, item.slug)));
+                }
+            })().catch(() => {});
         }
         return { success: true, data };
     } catch (e) {
@@ -840,5 +846,61 @@ export async function getStreamForMatch(streamMatchId: string): Promise<{
     } catch (e) {
         const errorMessage = e instanceof Error ? e.message : 'An unexpected error occurred.';
         return { success: false, error: errorMessage };
+    }
+}
+
+export async function getShotMapAction(matchId: string, inningsId: number, live = false): Promise<{ success: boolean; data?: import('@/lib/shot-map').ShotMap; error?: string }> {
+    if (!/^\d{1,10}$/.test(matchId) || !(inningsId >= 1 && inningsId <= 4)) return { success: false, error: 'Invalid request' };
+    try {
+        const { getShotMap } = await import('@/lib/shot-map');
+        const data = await getShotMap(matchId, inningsId, live);
+        if (!data) return { success: false, error: 'No ball-by-ball data for this innings' };
+        return { success: true, data };
+    } catch (e) {
+        return { success: false, error: e instanceof Error ? e.message : 'An unexpected error occurred.' };
+    }
+}
+
+// Every ball of every innings, for the commentary filters (Wickets, 4s & 6s,
+// Overs). Normal scrolling only pages the current innings, so a filter over
+// that would miss most of the match. Innings are fetched in parallel; a
+// finished match is cached for 6 hours, a live one for 30 seconds.
+const fullCommentaryCache: Map<string, { at: number; items: Commentary[] }> =
+    ((globalThis as any).__fullComm ??= new Map());
+
+export async function getFullCommentary(matchId: string, inningsCount: number, live = false): Promise<{ success: boolean; commentary?: Commentary[]; error?: string }> {
+    if (!/^\d{1,10}$/.test(matchId)) return { success: false, error: 'Invalid match' };
+    const n = Math.min(Math.max(Math.floor(inningsCount) || 1, 1), 4);
+    const key = `${matchId}:${n}`;
+    const hit = fullCommentaryCache.get(key);
+    if (hit && Date.now() - hit.at < (live ? 30_000 : 6 * 3600_000)) return { success: true, commentary: hit.items };
+
+    const pageInnings = async (inningsId: number) => {
+        const out: Commentary[] = [];
+        let ts = 9999999999999;
+        for (let page = 0; page < 60; page++) {
+            const res = await loadMoreCommentary(matchId, ts, inningsId).catch(() => null);
+            if (!res?.success || !res.commentary?.length) break;
+            out.push(...res.commentary);
+            if (!res.timestamp || res.timestamp >= ts) break;
+            ts = res.timestamp - 1;
+        }
+        return out;
+    };
+    try {
+        const perInnings = await Promise.all(Array.from({ length: n }, (_, i) => pageInnings(i + 1)));
+        // Newest innings first, matching the order of the live feed.
+        const seen = new Set<string>();
+        const items: Commentary[] = [];
+        for (const c of perInnings.reverse().flat()) {
+            const k = c.text;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            items.push(c);
+        }
+        fullCommentaryCache.set(key, { at: Date.now(), items });
+        return { success: true, commentary: items };
+    } catch (e) {
+        return { success: false, error: e instanceof Error ? e.message : 'An unexpected error occurred.' };
     }
 }

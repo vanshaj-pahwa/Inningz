@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useVisibleInterval } from '@/hooks/use-visible-interval';
 import { getLiveMatches } from '@/app/actions';
 import type { LiveMatch } from '@/app/actions';
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -26,22 +27,26 @@ export default function LiveMatches() {
     return matches.filter(match => getMatchCategory(match) === activeFilter);
   };
 
-  useEffect(() => {
-    const fetchMatches = async () => {
-      setLoading(true);
+  // Background refreshes are silent: no skeleton flash, and a failed refresh
+  // keeps the list already on screen instead of replacing it with an error.
+  const hasData = useRef(false);
+  const fetchMatches = async (quiet: boolean) => {
+    if (!quiet) { setLoading(true); setError(null); }
+    const result = await getLiveMatches();
+    if (result.success && result.matches) {
+      setMatches(result.matches);
+      hasData.current = true;
       setError(null);
-      const result = await getLiveMatches();
-      if (result.success && result.matches) {
-        setMatches(result.matches);
-      } else {
-        setError(result.error ?? "Failed to fetch live matches.");
-      }
-      setLoading(false);
-    };
-    fetchMatches();
-    const interval = setInterval(fetchMatches, 30000);
-    return () => clearInterval(interval);
+    } else if (!quiet || !hasData.current) {
+      setError(result.error ?? "Failed to fetch live matches.");
+    }
+    setLoading(false);
+  };
+  useEffect(() => {
+    fetchMatches(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
+  useVisibleInterval(() => fetchMatches(true), 30000);
 
   const filteredMatches = filterMatches(matches);
   const groupedMatches: GroupedMatches = filteredMatches.reduce((acc, match) => {

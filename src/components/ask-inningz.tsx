@@ -3,27 +3,29 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Sparkles, Send, Square, X, RotateCcw } from 'lucide-react';
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet';
+import { parseAnswer, AiVisual } from './ai-viz';
 
 type Msg = { role: 'user' | 'model'; text: string; error?: boolean };
 
 const LIVE_QUESTIONS = [
   'Who is winning right now, and why?',
   'What do they need from here?',
-  'Which bowler has been the most dangerous?',
-  'Match ka sabse bada moment kya tha?',
+  'Show the worm and tell me where it turned',
+  'Top scorer ka wagon wheel dikhao',
 ];
 const DONE_QUESTIONS = [
   'Where was this match won and lost?',
   'Who was the real hero, beyond the scorecard?',
-  'Which partnership mattered most?',
-  'Ek line me batao match kaisa tha',
+  'Show the wagon wheel of the top scorer',
+  'Compare both teams in a chart: powerplay, middle, death',
 ];
 
 // Light formatting for the model's answers: **bold**, "- " bullets, and
 // "Over 14" / "Over 14.3" turned into chips that jump to the Report tab.
 function renderInline(text: string, onOver?: () => void): ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*|\bOver \d+(?:\.\d)?\b)/g).map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
+  // Bold may hold a lone * ("**83* (145)**"); unpaired ** are dropped below.
+  return text.split(/(\*\*(?:[^*]|\*(?!\*))+?\*\*|\bOver \d+(?:\.\d)?\b)/g).map((part, i) => {
+    if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) {
       return <strong key={i} className="font-semibold text-foreground">{part.slice(2, -2)}</strong>;
     }
     if (/^Over \d+(?:\.\d)?$/.test(part)) {
@@ -38,12 +40,38 @@ function renderInline(text: string, onOver?: () => void): ReactNode[] {
         </button>
       );
     }
-    return <Fragment key={i}>{part}</Fragment>;
+    return <Fragment key={i}>{part.replace(/\*\*/g, '')}</Fragment>;
   });
 }
 
-function Answer({ text, onOver }: { text: string; onOver?: () => void }) {
+// The model ends with "[[next: a | b | c]]". While streaming, hide any
+// partial tag so it never flashes on screen.
+function splitFollowUps(text: string): { body: string; next: string[] } {
+  const m = text.match(/\[\[next:([^\]]*)\]\]\s*$/);
+  if (m) {
+    const next = m[1].split('|').map((q) => q.trim()).filter((q) => q.length > 2).slice(0, 3);
+    return { body: text.slice(0, m.index).trimEnd(), next };
+  }
+  const partial = text.lastIndexOf('[[next');
+  const cut = partial >= 0 ? partial : text.endsWith('[[') ? text.length - 2 : text.endsWith('[') ? text.length - 1 : -1;
+  return { body: cut >= 0 ? text.slice(0, cut).trimEnd() : text, next: [] };
+}
+
+function Answer({ text, onOver, matchId, live }: { text: string; onOver?: () => void; matchId: string; live?: boolean }) {
+  return (
+    <div className="space-y-1.5">
+      {parseAnswer(text).map((seg, i) =>
+        seg.type === 'text'
+          ? <Prose key={i} text={seg.text} onOver={onOver} />
+          : <AiVisual key={i} seg={seg} matchId={matchId} live={live} />
+      )}
+    </div>
+  );
+}
+
+function Prose({ text, onOver }: { text: string; onOver?: () => void }) {
   const lines = text.split('\n').filter((l) => l.trim());
+  if (!lines.length) return null;
   return (
     <div className="space-y-1.5">
       {lines.map((l, i) => {
@@ -154,7 +182,7 @@ export default function AskInningz({ matchId, matchTitle, live, onOpenReport }: 
       </button>
 
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent side="right" className="w-full sm:max-w-md p-0 flex flex-col gap-0 [&>button]:hidden">
+        <SheetContent side="right" className="w-full sm:max-w-lg p-0 flex flex-col gap-0 [&>button]:hidden">
           <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-3 border-b border-border/60">
             <div className="min-w-0">
               <SheetTitle className="font-display text-lg flex items-center gap-2">
@@ -190,7 +218,7 @@ export default function AskInningz({ matchId, matchTitle, live, onOpenReport }: 
             {msgs.length === 0 && (
               <div className="pt-2">
                 <p className="text-muted-foreground text-sm mb-3">
-                  Ask anything about this match: momentum, matchups, who&apos;s winning and why. English, Hindi or Hinglish.
+                  Ask anything about this match, or ask for a picture: wagon wheels, worms, win probability, any comparison as a chart. English, Hindi or Hinglish.
                 </p>
                 <div className="flex flex-col gap-2">
                   {suggestions.map((s) => (
@@ -213,14 +241,16 @@ export default function AskInningz({ matchId, matchTitle, live, onOpenReport }: 
               ) : (
                 <div key={i} className="flex">
                   <div
-                    className={`max-w-[92%] rounded-2xl rounded-bl-md px-3.5 py-2.5 leading-relaxed ${
+                    className={`w-full rounded-2xl rounded-bl-md px-3.5 py-2.5 leading-relaxed ${
                       m.error ? 'bg-destructive/10 text-destructive border border-destructive/30' : 'bg-muted/60 text-foreground/90'
                     }`}
                   >
                     {m.text ? (
                       m.error ? m.text : (
                         <Answer
-                          text={m.text}
+                          text={splitFollowUps(m.text).body}
+                          matchId={matchId}
+                          live={live}
                           onOver={onOpenReport ? () => { setOpen(false); onOpenReport(); } : undefined}
                         />
                       )
@@ -235,6 +265,30 @@ export default function AskInningz({ matchId, matchTitle, live, onOpenReport }: 
                 </div>
               )
             )}
+            {!busy && msgs.length > 0 && (() => {
+              const last = msgs[msgs.length - 1];
+              if (last.role !== 'model') return null;
+              const asked = new Set(msgs.filter((m) => m.role === 'user').map((m) => m.text.toLowerCase()));
+              const fromAi = last.error ? [] : splitFollowUps(last.text).next;
+              const next = (fromAi.length ? fromAi : suggestions).filter((q) => !asked.has(q.toLowerCase())).slice(0, 3);
+              if (!next.length) return null;
+              return (
+                <div className="pt-1">
+                  <p className="text-[11px] text-muted-foreground mb-1.5">Ask next</p>
+                  <div className="flex flex-col items-start gap-1.5">
+                    {next.map((q) => (
+                      <button
+                        key={q}
+                        onClick={() => ask(q)}
+                        className="text-left px-3 py-2 rounded-xl border border-border/60 bg-card/40 hover:bg-card/80 hover:border-primary/50 transition-colors text-[13px]"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <form

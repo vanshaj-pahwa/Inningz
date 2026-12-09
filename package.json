@@ -3,10 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --turbopack",
+    "dev": "node scripts/dev.mjs",
+    "dev:plain": "next dev --turbopack",
     "dev:webpack": "next dev",
     "build": "next build",
     "start": "next start",
+    "preview": "next build && next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "screenshots": "node scripts/screenshots.mjs",

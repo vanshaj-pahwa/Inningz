@@ -8,7 +8,10 @@ export function cn(...inputs: ClassValue[]) {
 // Normalize a cricket score to the standard "runs/wkts" notation (some sources use "runs-wkts").
 export function formatScore(score?: string): string {
   if (!score) return score ?? '';
-  return score.replace(/(\d+)-(\d+)/, '$1/$2');
+  return score
+    .replace(/(\d+)-(\d+)/, '$1/$2')
+    // The feed reports a just-finished over as "27.6"; cricket writes it "28".
+    .replace(/\((\d+)\.6(\s*(?:ov|overs?)?\s*)\)/gi, (_, o: string, rest: string) => `(${Number(o) + 1}${rest})`);
 }
 
 // Localized start time for an upcoming match, e.g. "Today, 3:30 PM" / "Tomorrow, 7:15 PM" / "Sat, Jul 26, 3:00 PM".
@@ -195,3 +198,9 @@ export function toFaceCroppedThumb(
   return url;
 }
 
+
+// Shareable player page, e.g. /player/1413/virat-kohli
+export function buildPlayerHref(playerId: string | number, name?: string): string {
+  const slug = (name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return `/player/${playerId}${slug ? `/${slug}` : ''}`;
+}

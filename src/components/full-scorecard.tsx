@@ -152,7 +152,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
         } else {
             fetchScorecard(false);
         }
-        const interval = setInterval(() => fetchScorecard(true), 30000);
+        const interval = setInterval(() => { if (!document.hidden) fetchScorecard(true); }, 30000);
         return () => { cancelled = true; clearInterval(interval); };
     }, [matchId]);
 

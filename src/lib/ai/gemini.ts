@@ -208,3 +208,33 @@ export function rateLimited(request: Request, bucket: string, max: number, windo
   hits.set(key, recent);
   return recent.length > max;
 }
+
+/** Image model for AI artwork. Text models (neon) answer in text only. */
+export const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-image';
+
+/** Generates one image from a prompt. Returns the bytes and mime type. */
+export async function generateImage(prompt: string, aspectRatio = '1:1'): Promise<{ data: Buffer; mime: string }> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/${encodeURIComponent(IMAGE_MODEL)}:generateContent`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(90_000),
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey() },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio } },
+      }),
+    });
+  } catch (e) {
+    console.error('[gemini] image request failed', (e as Error).message);
+    throw new GeminiError('AI took too long to draw this. Please try again.', 504);
+  }
+  if (!res.ok) {
+    console.error('[gemini] image', res.status, (await res.text().catch(() => '')).slice(0, 300));
+    throw new GeminiError(res.status === 429 ? 'AI is busy right now. Try again in a minute.' : 'AI could not draw this right now.', res.status === 429 ? 429 : 502);
+  }
+  const j = await res.json();
+  const part = j?.candidates?.[0]?.content?.parts?.find((p: { inlineData?: unknown }) => p.inlineData);
+  if (!part) throw new GeminiError('AI could not draw this one. Try another view.', 502);
+  return { data: Buffer.from(part.inlineData.data, 'base64'), mime: part.inlineData.mimeType || 'image/png' };
+}
