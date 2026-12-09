@@ -1,4 +1,5 @@
 import { getScoreForMatchId } from '@/ai/flows/scraper-flow';
+import { mergeScore } from '@/lib/score-merge';
 
 const POLL_INTERVAL = 10000; // 10 seconds
 const HEARTBEAT_INTERVAL = 30000; // 30 seconds
@@ -16,7 +17,9 @@ async function getScoreWithCache(matchId: string) {
   }
 
   try {
-    const result = await getScoreForMatchId(matchId);
+    // A partial or behind payload is merged into the last good one, so one
+    // bad upstream response never blanks the score for every viewer.
+    const result = mergeScore(cached?.data, await getScoreForMatchId(matchId));
     if (result) {
       scoreCache.set(matchId, { data: result, timestamp: now });
     }
@@ -91,6 +94,9 @@ export async function GET(
             timestamp: Date.now(),
           });
         } catch (error) {
+          // The viewer already has a score; a failed tick just means no news
+          // this time. Only report when there is nothing to show at all.
+          if (lastSent) return;
           send({
             type: 'error',
             error: error instanceof Error ? error.message : 'Failed to fetch update',
