@@ -1,5 +1,6 @@
 'use client';
 
+import { PlayerAvatar, usePlayerPhotos } from '@/components/player-avatar';
 import { useEffect, useState } from 'react';
 import { getScorecardData, getPlayerProfile } from '@/app/actions';
 import type { FullScorecard, PlayerProfile } from '@/app/actions';
@@ -82,7 +83,7 @@ function DismissalCell({ text }: { text: string }) {
                 <>
                     run out
                     {d.fielders && d.fielders.length > 0 && (
-                        <> (<Fielder name={d.fielders.join(' / ')} />)</>
+                        <> ({d.fielders.map((f, i) => <span key={f}>{i > 0 && ' / '}<Fielder name={f} /></span>)})</>
                     )}
                 </>
             )}
@@ -114,6 +115,7 @@ export function prefetchScorecard(matchId: string): Promise<void> {
 }
 
 export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
+    const { photoFor } = usePlayerPhotos(matchId);
     const [scorecard, setScorecard] = useState<FullScorecard | null>(() => scorecardCache.get(matchId) ?? null);
     const [loading, setLoading] = useState(() => !scorecardCache.has(matchId));
     const [error, setError] = useState<string | null>(null);
@@ -290,7 +292,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                                             }`}
                                                                             onClick={() => handleProfileClick(batsman.profileId, batsman.name)}
                                                                         >
-                                                                            {batsman.name}{isNotOut && <span className="ml-0.5">*</span>}
+                                                                            <span className="inline-flex items-center gap-2 align-middle"><PlayerAvatar name={batsman.name} src={photoFor(batsman.name)} size={32} /><span>{batsman.name}{isNotOut && <span className="ml-0.5">*</span>}</span></span>
                                                                         </span>
                                                                         {tag && (
                                                                             <span className={`inline-flex items-center rounded font-bold tracking-wide ${
@@ -302,7 +304,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                                             </span>
                                                                         )}
                                                                     </div>
-                                                                    <div className="text-[11px] mt-0.5 leading-snug">
+                                                                    <div className="text-[11px] mt-0.5 leading-snug pl-10">
                                                                         <DismissalCell text={batsman.dismissal} />
                                                                     </div>
                                                                 </div>
@@ -360,7 +362,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                     `}
                                                                 >
                                                                     <TableCell className="font-medium py-2 md:py-3 px-1 md:px-3">
-                                                                        <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                                                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                                                                             <span
                                                                                 className={`
                                                             ${batsman.profileId ?
@@ -370,7 +372,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                         `}
                                                                                 onClick={() => handleProfileClick(batsman.profileId, batsman.name)}
                                                                             >
-                                                                                {batsman.name}{isNotOut && <span className="ml-0.5">*</span>}
+                                                                                <span className="inline-flex items-center gap-2 align-middle"><PlayerAvatar name={batsman.name} src={photoFor(batsman.name)} size={32} /><span>{batsman.name}{isNotOut && <span className="ml-0.5">*</span>}</span></span>
                                                                             </span>
                                                                             {tag && (
                                                                                 <span className={`inline-flex items-center h-4 px-1.5 rounded text-[10px] font-bold tracking-wide ${tag.className}`}>
@@ -451,9 +453,9 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                                         }`}
                                                                         onClick={() => handleProfileClick(bowler.profileId, bowler.name)}
                                                                     >
-                                                                        {bowler.name}
+                                                                        <span className="inline-flex items-center gap-2 align-middle"><PlayerAvatar name={bowler.name} src={photoFor(bowler.name)} size={32} /><span>{bowler.name}</span></span>
                                                                     </div>
-                                                                    <div className="text-[10px] text-muted-foreground mt-0.5 tabular-nums">
+                                                                    <div className="text-[10px] text-muted-foreground mt-0.5 tabular-nums pl-10">
                                                                         <span className="mr-1.5">M {bowler.maidens}</span>
                                                                         <span className="mr-1.5">NB {bowler.noBalls}</span>
                                                                         <span className="mr-1.5">WD {bowler.wides}</span>
@@ -517,7 +519,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                         `}
                                                                             onClick={() => handleProfileClick(bowler.profileId, bowler.name)}
                                                                         >
-                                                                            {bowler.name}
+                                                                            <span className="inline-flex items-center gap-2 align-middle"><PlayerAvatar name={bowler.name} src={photoFor(bowler.name)} size={32} /><span>{bowler.name}</span></span>
                                                                         </span>
                                                                     </TableCell>
                                                                     <TableCell className="text-right px-1 md:px-3">{bowler.overs}</TableCell>
@@ -559,21 +561,40 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                     </CardTitle>
                                                 </CardHeader>
                                                 <CardContent className="grid gap-2 md:gap-3 p-2 md:p-4">
-                                                    {inning.partnerships.map((partnership, i) => (
+                                                    {inning.partnerships.map((partnership, i) => {
+                                                        // 50 and 100 stands get the same tags as batting milestones.
+                                                        const total = parseInt(String(partnership.totalRuns), 10) || 0;
+                                                        const milestone = total >= 100 ? Math.floor(total / 50) * 50 : total >= 50 ? 50 : 0;
+                                                        return (
                                                         <div key={i}
-                                                            className="p-2 md:p-4 rounded-lg bg-muted/40 border border-border hover:shadow-md transition-all"
+                                                            className={`p-2 md:p-4 rounded-lg border hover:shadow-md transition-all ${
+                                                                total >= 100 ? 'bg-green-500/[0.07] border-green-500/30'
+                                                                : total >= 50 ? 'bg-amber-500/[0.07] border-amber-500/30'
+                                                                : 'bg-muted/40 border-border'
+                                                            }`}
                                                         >
                                                             <div className="flex justify-between items-start mb-2 md:mb-3 gap-2">
-                                                                <div className="flex-1 min-w-0">
-                                                                    <p className="font-semibold text-purple-700 dark:text-purple-300 text-xs md:text-sm truncate">
-                                                                        {partnership.bat1Name}
-                                                                    </p>
-                                                                    <p className="text-xs md:text-sm text-muted-foreground mt-0.5 md:mt-1">
-                                                                        {partnership.bat1Runs} ({partnership.bat1Balls})
-                                                                    </p>
+                                                                <div className="flex-1 min-w-0 flex items-center gap-2 md:gap-2.5">
+                                                                    <PlayerAvatar name={partnership.bat1Name} src={photoFor(partnership.bat1Name)} size={40} />
+                                                                    <div className="min-w-0">
+                                                                        <p className="font-semibold text-purple-700 dark:text-purple-300 text-xs md:text-sm truncate">
+                                                                            {partnership.bat1Name}
+                                                                        </p>
+                                                                        <p className="text-xs md:text-sm text-muted-foreground mt-0.5 md:mt-1">
+                                                                            {partnership.bat1Runs} ({partnership.bat1Balls})
+                                                                        </p>
+                                                                    </div>
                                                                 </div>
                                                                 <div className="text-center px-2 md:px-3 flex-shrink-0">
-                                                                    <p className="text-[10px] md:text-xs text-muted-foreground">Partnership</p>
+                                                                    {milestone > 0 ? (
+                                                                        <span className={`inline-flex items-center rounded px-1.5 py-px text-[10px] font-bold tracking-wide ${
+                                                                            total >= 100 ? 'bg-green-500/15 text-green-700 dark:text-green-400' : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                                                        }`}>
+                                                                            {milestone} stand
+                                                                        </span>
+                                                                    ) : (
+                                                                        <p className="text-[10px] md:text-xs text-muted-foreground">Partnership</p>
+                                                                    )}
                                                                     <p className="font-bold text-base md:text-lg text-purple-600 dark:text-purple-400">
                                                                         {partnership.totalRuns}
                                                                     </p>
@@ -581,17 +602,21 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                                         ({partnership.totalBalls}b)
                                                                     </p>
                                                                 </div>
-                                                                <div className="flex-1 text-right min-w-0">
-                                                                    <p className="font-semibold text-blue-700 dark:text-blue-300 text-xs md:text-sm truncate">
-                                                                        {partnership.bat2Name}
-                                                                    </p>
-                                                                    <p className="text-xs md:text-sm text-muted-foreground mt-0.5 md:mt-1">
-                                                                        {partnership.bat2Runs} ({partnership.bat2Balls})
-                                                                    </p>
+                                                                <div className="flex-1 min-w-0 flex items-center justify-end gap-2 md:gap-2.5 text-right">
+                                                                    <div className="min-w-0">
+                                                                        <p className="font-semibold text-blue-700 dark:text-blue-300 text-xs md:text-sm truncate">
+                                                                            {partnership.bat2Name}
+                                                                        </p>
+                                                                        <p className="text-xs md:text-sm text-muted-foreground mt-0.5 md:mt-1">
+                                                                            {partnership.bat2Runs} ({partnership.bat2Balls})
+                                                                        </p>
+                                                                    </div>
+                                                                    <PlayerAvatar name={partnership.bat2Name} src={photoFor(partnership.bat2Name)} size={40} />
                                                                 </div>
                                                             </div>
                                                         </div>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </CardContent>
                                             </Card>
                                         )}
@@ -784,7 +809,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                         'even:bg-muted/30'
                                                     } hover:bg-muted/40`}>
                                                         <TableCell className="font-medium py-2 px-2">
-                                                            <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                                                                 <span
                                                                     className={`${batsman.profileId ? 'cursor-pointer hover:text-primary transition-colors' : ''} ${
                                                                         isNotOut ? 'text-emerald-600 dark:text-emerald-400 font-semibold' :
@@ -792,7 +817,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                                     }`}
                                                                     onClick={() => handleProfileClick(batsman.profileId, batsman.name)}
                                                                 >
-                                                                    {batsman.name}{isNotOut && <span className="ml-0.5">*</span>}
+                                                                    <span className="inline-flex items-center gap-2 align-middle"><PlayerAvatar name={batsman.name} src={photoFor(batsman.name)} size={32} /><span>{batsman.name}{isNotOut && <span className="ml-0.5">*</span>}</span></span>
                                                                 </span>
                                                                 {tag && (
                                                                     <span className={`inline-flex items-center rounded font-bold tracking-wide ${
@@ -857,7 +882,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                                 wkts >= 3 ? 'text-orange-600 dark:text-orange-400' : ''
                                                             }`}
                                                             onClick={() => handleProfileClick(bowler.profileId, bowler.name)}
-                                                        >{bowler.name}</span>
+                                                        ><span className="inline-flex items-center gap-2 align-middle"><PlayerAvatar name={bowler.name} src={photoFor(bowler.name)} size={32} /><span>{bowler.name}</span></span></span>
                                                     </TableCell>
                                                     <TableCell className="text-right px-2 tabular-nums">{bowler.overs}</TableCell>
                                                     <TableCell className="text-right px-2 tabular-nums">{bowler.maidens}</TableCell>

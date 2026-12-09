@@ -83,6 +83,40 @@ const sameName = (a: string, b: string) => {
   return x === y || (surname(x) === surname(y) && x[0] === y[0]);
 };
 
+// The non-striker through over `over` (whose last ball is at `at`; the list is
+// newest first): the last other batter to face before this over, unless that
+// ball got them out; failing that, the next other batter to face after it,
+// as long as no wicket fell in between. Stays inside the innings.
+function findPartner(list: Commentary[], at: number, over: number, batter: string): string | null {
+  // Older balls.
+  let prev = over;
+  for (let j = at + 1; j < list.length; j++) {
+    const o = overOf(list[j]);
+    if (o === null) continue;
+    if (o > prev) break; // previous innings
+    prev = o;
+    if (o === over) continue;
+    const b = outcome(list[j]);
+    if (!b || !b.batter || sameName(b.batter, batter)) continue;
+    if (b.wicket) break; // they were out; whoever came in next isn't known here
+    return b.batter;
+  }
+  // Newer balls.
+  let next = over;
+  for (let j = at - 1; j >= 0; j--) {
+    const o = overOf(list[j]);
+    if (o === null) continue;
+    if (o < next) break; // next innings
+    next = o;
+    if (o === over) continue;
+    const b = outcome(list[j]);
+    if (!b || !b.batter) continue;
+    if (!sameName(b.batter, batter)) return b.batter;
+    if (b.wicket) break;
+  }
+  return null;
+}
+
 export type ScorecardInnings = {
   score?: string;
   total?: string;
@@ -202,6 +236,11 @@ export function withOverSummaries(
         // Batters in the order they appear in the over; bowler of the over.
         const names: string[] = [];
         for (const b of balls) if (b.batter && !names.some((n) => sameName(n, b.batter))) names.push(b.batter);
+        // If one batter faced the whole over, the other was at the non-striker's end.
+        if (names.length === 1) {
+          const partner = findPartner(out, i, over, names[0]);
+          if (partner) names.push(partner);
+        }
         const bowlerName = balls[balls.length - 1].bowler;
 
         const batLines: BatLine[] = names.map((n) => {
