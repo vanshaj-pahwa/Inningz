@@ -100,6 +100,7 @@ import PointsTableDisplay from './points-table';
 import dynamic from 'next/dynamic';
 import MatchNews from '@/components/match-news';
 import { withOverSummaries, type ScorecardInnings } from '@/lib/over-summary';
+import { PlayerAvatar, usePlayerPhotos } from '@/components/player-avatar';
 import { useVisibleInterval } from '@/hooks/use-visible-interval';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from './ui/sheet';
 import { MatchPageSkeleton, PlayerProfileSkeleton, HighlightsSkeleton, GraphsSkeleton } from './match-skeletons';
@@ -208,25 +209,6 @@ function computeOverRuns(overSummary: string | undefined, apiOverRuns: number | 
 // names resolve to a known upstream teamId. Splits on " vs " and takes the
 // short-code suffix before the first comma as the team-B boundary. Falls back
 // to plain text if the shape doesn't match.
-// Small round player photo; initials when we have no picture.
-function PlayerAvatar({ name, src, size }: { name: string; src?: string; size: number }) {
-    const [failed, setFailed] = useState(false);
-    const initials = name.split(' ').filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
-    return (
-        <span
-            className="shrink-0 rounded-full overflow-hidden bg-muted ring-1 ring-border/60 inline-flex items-center justify-center text-[9px] font-semibold text-muted-foreground"
-            style={{ width: size, height: size }}
-            aria-hidden
-        >
-            {src && !failed ? (
-                <Image src={src} alt="" width={size * 2} height={size * 2} unoptimized onError={() => setFailed(true)} className="w-full h-full object-cover object-top" />
-            ) : (
-                initials
-            )}
-        </span>
-    );
-}
-
 function TitleWithTeamLinks({ title }: { title?: string }) {
     if (!title) return null;
     const vsMatch = title.match(/^(.+?)\s+vs\s+(.+?)(,.+)?$/i);
@@ -359,28 +341,8 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
             .catch(() => {});
         return () => { cancelled = true; };
     }, [matchId]);
-    // Player photos for the over breaks, keyed by name, from this match's squads.
-    const [playerPhotos, setPlayerPhotos] = useState<Map<string, string>>(() => new Map());
-    const [playerIds, setPlayerIds] = useState<Map<string, string>>(() => new Map());
-    useEffect(() => {
-        let cancelled = false;
-        getMatchSquads(matchId)
-            .then((res) => {
-                if (cancelled || !res.success || !res.squads) return;
-                const m = new Map<string, string>();
-                const ids = new Map<string, string>();
-                for (const t of [res.squads.team1, res.squads.team2]) {
-                    for (const pl of [...t.playingXI, ...t.bench]) {
-                        if (pl.profileId) ids.set(pl.name.split('(')[0].trim().toLowerCase(), pl.profileId);
-                        if (pl.imageUrl) m.set(pl.name.replace(/\(.*?\)/g, '').trim().toLowerCase(), pl.imageUrl);
-                    }
-                }
-                setPlayerPhotos(m);
-                setPlayerIds(ids);
-            })
-            .catch(() => {});
-        return () => { cancelled = true; };
-    }, [matchId]);
+    // Player photos and profile ids from this match's squads (shared cache).
+    const { photoFor, squadIdFor } = usePlayerPhotos(matchId);
     // Profile id for a name in the over breaks: live scorecard first, then squads.
     const idFor = (name: string): string | undefined => {
         const key = name.toLowerCase().trim();
@@ -389,18 +351,7 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
             const n = (p.name || '').toLowerCase().replace('*', '').trim();
             return n === key || (n.split(' ').pop() === last && n[0] === key[0]);
         });
-        if (live?.profileId) return live.profileId;
-        if (playerIds.get(key)) return playerIds.get(key);
-        for (const [n, id] of playerIds) if (n.split(' ').pop() === last && n[0] === key[0]) return id;
-        return undefined;
-    };
-    const photoFor = (name: string) => {
-        const key = name.toLowerCase().trim();
-        const exact = playerPhotos.get(key);
-        if (exact) return exact;
-        const last = key.split(' ').pop() || '';
-        for (const [n, url] of playerPhotos) if (n.split(' ').pop() === last && n[0] === key[0]) return url;
-        return undefined;
+        return live?.profileId || squadIdFor(name);
     };
     // Colour the hero score with the batting side's flag colours.
     const [scoreColors, setScoreColors] = useState<string[] | null>(null);
@@ -1301,7 +1252,7 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                                 <div className="flex flex-col gap-1.5 md:hidden">
                                     {comment.overBatsmen?.map((bat, i) => (
                                         <div key={i} className="flex items-center justify-between text-xs">
-                                            <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(bat.name), bat.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={bat.name} src={photoFor(bat.name)} size={22} /><span className="text-foreground/80 truncate">{bat.name}</span></button>
+                                            <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(bat.name), bat.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={bat.name} src={photoFor(bat.name)} size={28} /><span className="text-foreground/80 truncate">{bat.name}</span></button>
                                             <span className="text-foreground tabular-nums font-semibold shrink-0 ml-2">{bat.score}</span>
                                         </div>
                                     ))}
@@ -1309,7 +1260,7 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                                         <>
                                             <div className="border-t border-border/40 my-0.5" />
                                             <div className="flex items-center justify-between text-xs">
-                                                <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(comment.overBowler.name), comment.overBowler.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={comment.overBowler.name} src={photoFor(comment.overBowler.name)} size={22} /><span className="text-foreground/80 truncate">{comment.overBowler.name}</span></button>
+                                                <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(comment.overBowler.name), comment.overBowler.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={comment.overBowler.name} src={photoFor(comment.overBowler.name)} size={28} /><span className="text-foreground/80 truncate">{comment.overBowler.name}</span></button>
                                                 <span className="text-foreground tabular-nums font-semibold shrink-0 ml-2">{comment.overBowler.figures}</span>
                                             </div>
                                         </>
@@ -1321,7 +1272,7 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                                         <div className="flex-1 space-y-1">
                                             {comment.overBatsmen.map((bat, i) => (
                                                 <div key={i} className="flex items-center justify-between text-sm">
-                                                    <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(bat.name), bat.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={bat.name} src={photoFor(bat.name)} size={26} /><span className="text-foreground/80 truncate">{bat.name}</span></button>
+                                                    <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(bat.name), bat.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={bat.name} src={photoFor(bat.name)} size={32} /><span className="text-foreground/80 truncate">{bat.name}</span></button>
                                                     <span className="text-foreground tabular-nums font-semibold">{bat.score}</span>
                                                 </div>
                                             ))}
@@ -1330,7 +1281,7 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                                     {comment.overBowler && (
                                         <div className="flex-1 border-l border-dashed border-border/30 pl-4 ml-4">
                                             <div className="flex items-center justify-between text-sm">
-                                                <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(comment.overBowler.name), comment.overBowler.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={comment.overBowler.name} src={photoFor(comment.overBowler.name)} size={26} /><span className="text-foreground/80 truncate">{comment.overBowler.name}</span></button>
+                                                <button type="button" onClick={(e) => { e.stopPropagation(); handleProfileClick(idFor(comment.overBowler.name), comment.overBowler.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={comment.overBowler.name} src={photoFor(comment.overBowler.name)} size={32} /><span className="text-foreground/80 truncate">{comment.overBowler.name}</span></button>
                                                 <span className="text-foreground tabular-nums font-semibold">{comment.overBowler.figures}</span>
                                             </div>
                                         </div>
@@ -1951,7 +1902,7 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                                                                     }`}
                                                                     onClick={() => handleProfileClick(batsman.profileId, batsman.name)}
                                                                 >
-                                                                    <span className="flex items-center gap-2 min-w-0"><PlayerAvatar name={batsman.name} src={photoFor(batsman.name)} size={22} /><span className="truncate">{batsman.name}{batsman.onStrike ? ' *' : ''}</span></span>
+                                                                    <span className="flex items-center gap-2 min-w-0"><PlayerAvatar name={batsman.name} src={photoFor(batsman.name)} size={28} /><span className="truncate">{batsman.name}{batsman.onStrike ? ' *' : ''}</span></span>
                                                                 </span>
                                                             </td>
                                                             <td className={`text-center text-xs md:text-sm font-bold px-1 md:px-3 py-2 md:py-3 ${runs >= 50 ? 'stat-green' : ''}`}>{batsman.runs}</td>
@@ -2011,7 +1962,7 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                                                                     }`}
                                                                     onClick={() => handleProfileClick(bowler.profileId, bowler.name)}
                                                                 >
-                                                                    <span className="flex items-center gap-2 min-w-0"><PlayerAvatar name={bowler.name} src={photoFor(bowler.name)} size={22} /><span className="truncate">{bowler.name}{bowler.onStrike ? ' *' : ''}</span></span>
+                                                                    <span className="flex items-center gap-2 min-w-0"><PlayerAvatar name={bowler.name} src={photoFor(bowler.name)} size={28} /><span className="truncate">{bowler.name}{bowler.onStrike ? ' *' : ''}</span></span>
                                                                 </span>
                                                             </td>
                                                             <td className="text-center text-xs md:text-sm text-muted-foreground px-1 md:px-3 py-2 md:py-3">{bowler.overs}</td>
@@ -2402,13 +2353,13 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                                 <div className="border-t border-border/20 pt-4 mb-4 space-y-2">
                                     {overSheetData.overBatsmen?.map((bat, i) => (
                                         <div key={i} className="flex items-center justify-between">
-                                            <button type="button" onClick={(e) => { e.stopPropagation(); setOverSheetOpen(false); handleProfileClick(idFor(bat.name), bat.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={bat.name} src={photoFor(bat.name)} size={28} /><span className="text-sm text-foreground truncate">{bat.name}</span></button>
+                                            <button type="button" onClick={(e) => { e.stopPropagation(); setOverSheetOpen(false); handleProfileClick(idFor(bat.name), bat.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={bat.name} src={photoFor(bat.name)} size={32} /><span className="text-sm text-foreground truncate">{bat.name}</span></button>
                                             <span className="text-sm font-semibold text-foreground tabular-nums shrink-0 ml-3">{bat.score}</span>
                                         </div>
                                     ))}
                                     {overSheetData.overBowler && (
                                         <div className="flex items-center justify-between pt-2 mt-2 border-t border-border/40">
-                                            <button type="button" onClick={(e) => { e.stopPropagation(); setOverSheetOpen(false); handleProfileClick(idFor(overSheetData.overBowler.name), overSheetData.overBowler.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={overSheetData.overBowler.name} src={photoFor(overSheetData.overBowler.name)} size={28} /><span className="text-sm text-foreground truncate">{overSheetData.overBowler.name}</span></button>
+                                            <button type="button" onClick={(e) => { e.stopPropagation(); setOverSheetOpen(false); handleProfileClick(idFor(overSheetData.overBowler.name), overSheetData.overBowler.name); }} className="flex items-center gap-2 min-w-0 text-left rounded-md hover:underline underline-offset-2 decoration-border"><PlayerAvatar name={overSheetData.overBowler.name} src={photoFor(overSheetData.overBowler.name)} size={32} /><span className="text-sm text-foreground truncate">{overSheetData.overBowler.name}</span></button>
                                             <span className="text-sm font-semibold text-foreground tabular-nums shrink-0 ml-3">{overSheetData.overBowler.figures}</span>
                                         </div>
                                     )}
