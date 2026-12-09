@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { getLiveMatches } from '@/app/actions';
+import { useVisibleInterval } from '@/hooks/use-visible-interval';
 
 interface MatchInfo {
   matchId: string;
@@ -43,12 +44,12 @@ export function MatchesProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Only used for swiping between live matches, so it can be lazy: load once,
+  // then refresh every 2 minutes while the tab is visible.
   useEffect(() => {
     fetchMatches();
-    // Refresh every 60 seconds
-    const interval = setInterval(fetchMatches, 60000);
-    return () => clearInterval(interval);
   }, [fetchMatches]);
+  useVisibleInterval(fetchMatches, 120000);
 
   const getAdjacentMatches = useCallback(
     (currentMatchId: string) => {

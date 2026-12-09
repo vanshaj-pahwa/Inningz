@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useCallback, useEffect, Suspense } from 'react';
+import { useEffect, Suspense } from 'react';
 import { usePathname } from 'next/navigation';
-import SplashScreen from './splash-screen';
 import OfflineBanner from './offline-banner';
 import BottomNav from './bottom-nav';
+import MatchAlerts from './match-alerts';
 import { recordNavigation } from '@/lib/nav-history';
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -13,24 +13,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // (e.g. the match page back button) see an up-to-date count when they mount.
   recordNavigation(pathname);
 
-  const [showSplash, setShowSplash] = useState(false);
-
-  const handleComplete = useCallback(() => {
-    setShowSplash(false);
-  }, []);
-
-  // Show the branded splash only once per browser session — never on reloads or
-  // return visits, so a live-scores app never blocks content behind it.
-  useEffect(() => {
-    try {
-      if (!sessionStorage.getItem('inningz_splash_shown')) {
-        sessionStorage.setItem('inningz_splash_shown', '1');
-        setShowSplash(true);
-      }
-    } catch {
-      /* storage blocked — skip the splash entirely */
-    }
-  }, []);
+  // No splash screen: a live-scores app should show the score, not a logo.
 
   // Register service worker for PWA
   useEffect(() => {
@@ -42,8 +25,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <>
       <OfflineBanner />
-      {showSplash && <SplashScreen onComplete={handleComplete} />}
       {children}
+      <MatchAlerts />
       <Suspense fallback={null}>
         <BottomNav />
       </Suspense>

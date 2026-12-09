@@ -307,25 +307,11 @@ function ICCRankingsCard({ rankings }: { rankings?: PlayerProfile['rankings'] })
 
     return (
         <div className="bg-card rounded-2xl shadow-sm border border-border/50 overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-border/50 bg-muted/50 flex items-center justify-between">
-                <h3 className="text-sm font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
+            <div className="px-5 py-3.5 border-b border-border/50 bg-muted/50 space-y-3">
+                <h3 className="text-sm font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-400 whitespace-nowrap">
                     ICC Rankings
                 </h3>
-                <div className="flex items-center bg-muted rounded-full p-0.5 shrink-0">
-                    {tabs.map((t) => (
-                        <button
-                            key={t.key}
-                            onClick={() => setTab(t.key)}
-                            className={`px-2.5 py-0.5 text-[11px] rounded-full transition-all whitespace-nowrap ${
-                                tab === t.key
-                                    ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
-                                    : 'text-zinc-500 dark:text-zinc-400 hover:text-foreground'
-                            }`}
-                        >
-                            {t.label}
-                        </button>
-                    ))}
-                </div>
+                <CardTabs tabs={tabs} value={tab} onChange={(t) => setTab(t as typeof tab)} />
             </div>
             <div className="p-4">
                 <div className="grid grid-cols-3 gap-3">
@@ -348,6 +334,34 @@ function ICCRankingsCard({ rankings }: { rankings?: PlayerProfile['rankings'] })
     );
 }
 
+// Tabs under a card's heading: full width so labels never clip in the
+// narrow profile popup, active tab in the brand blue like before.
+function CardTabs({ tabs, value, onChange }: { tabs: { key: string; label: string }[]; value: string; onChange: (t: string) => void }) {
+    return (
+        <div
+            role="tablist"
+            className="grid gap-0.5 bg-muted rounded-full p-0.5"
+            style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
+        >
+            {tabs.map((t) => (
+                <button
+                    key={t.key}
+                    role="tab"
+                    aria-selected={value === t.key}
+                    onClick={() => onChange(t.key)}
+                    className={`py-1 text-xs rounded-full transition-all whitespace-nowrap ${
+                        value === t.key
+                            ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
+                            : 'text-zinc-500 dark:text-zinc-400 hover:text-foreground'
+                    }`}
+                >
+                    {t.label}
+                </button>
+            ))}
+        </div>
+    );
+}
+
 function RecentFormCard({ recentForm }: { recentForm?: PlayerProfile['recentForm'] }) {
     const hasBatting = recentForm && recentForm.batting.length > 0;
     const hasBowling = recentForm && recentForm.bowling.length > 0;
@@ -365,27 +379,11 @@ function RecentFormCard({ recentForm }: { recentForm?: PlayerProfile['recentForm
 
     return (
         <div className="bg-card rounded-2xl shadow-sm border border-border/50 overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-border/50 bg-muted/50 flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-border/50 bg-muted/50 space-y-3">
                 <h3 className="text-sm font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
                     Recent Form
                 </h3>
-                {tabs.length > 1 && (
-                    <div className="flex items-center bg-muted rounded-full p-0.5">
-                        {tabs.map((t) => (
-                            <button
-                                key={t.key}
-                                onClick={() => setTab(t.key)}
-                                className={`px-2.5 py-0.5 text-[11px] rounded-full transition-all ${
-                                    tab === t.key
-                                        ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
-                                        : 'text-zinc-500 dark:text-zinc-400 hover:text-foreground'
-                                }`}
-                            >
-                                {t.label}
-                            </button>
-                        ))}
-                    </div>
-                )}
+                {tabs.length > 1 && <CardTabs tabs={tabs} value={tab} onChange={(t) => setTab(t as typeof tab)} />}
             </div>
             <div className="p-4">
                 <div className="grid grid-cols-[1.2fr_0.8fr_0.8fr_1fr] gap-2 px-3 pb-2 mb-1 border-b border-border/50">
@@ -402,7 +400,7 @@ function RecentFormCard({ recentForm }: { recentForm?: PlayerProfile['recentForm
                             </div>
                             <div className="text-xs text-right text-foreground self-center">{match.opponent}</div>
                             <div className="text-xs text-right text-muted-foreground self-center">{match.format}</div>
-                            <div className="text-xs text-right text-muted-foreground self-center">{match.date}</div>
+                            <div className="text-xs text-right text-muted-foreground self-center whitespace-nowrap">{match.date}</div>
                         </div>
                     ))}
                 </div>
@@ -430,27 +428,11 @@ function CareerSummaryCard({ battingCareerSummary, bowlingCareerSummary }: {
 
     return (
         <div className="bg-card rounded-2xl shadow-sm border border-border/50 overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-border/50 bg-muted/50 flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-border/50 bg-muted/50 space-y-3">
                 <h3 className="text-sm font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
                     Career Summary
                 </h3>
-                {tabs.length > 1 && (
-                    <div className="flex items-center bg-muted rounded-full p-0.5">
-                        {tabs.map((t) => (
-                            <button
-                                key={t.key}
-                                onClick={() => setTab(t.key)}
-                                className={`px-2.5 py-0.5 text-[11px] rounded-full transition-all ${
-                                    tab === t.key
-                                        ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
-                                        : 'text-zinc-500 dark:text-zinc-400 hover:text-foreground'
-                                }`}
-                            >
-                                {t.label}
-                            </button>
-                        ))}
-                    </div>
-                )}
+                {tabs.length > 1 && <CardTabs tabs={tabs} value={tab} onChange={(t) => setTab(t as typeof tab)} />}
             </div>
             <div className="p-4 overflow-x-auto">
                 <table className="w-full text-sm">

@@ -57,9 +57,14 @@ export async function GET(
         send({ type: 'heartbeat', timestamp: Date.now() });
       };
 
+      // Only push an update when the score actually changed; most 10s ticks
+      // between balls carry nothing new.
+      let lastSent = '';
+
       // Initial data fetch
       try {
         const initialData = await getScoreWithCache(matchId);
+        lastSent = JSON.stringify(initialData);
         send({
           type: 'initial',
           data: initialData,
@@ -77,6 +82,9 @@ export async function GET(
       const pollInterval = setInterval(async () => {
         try {
           const data = await getScoreWithCache(matchId);
+          const body = JSON.stringify(data);
+          if (body === lastSent) return;
+          lastSent = body;
           send({
             type: 'update',
             data,

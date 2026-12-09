@@ -7,7 +7,9 @@ import { useMatches } from '@/contexts/matches-context';
 import { useRecentHistoryContext } from '@/contexts/recent-history-context';
 import { getSeriesSchedule } from '@/app/actions';
 import { Search } from 'lucide-react';
-import { cn, buildMatchHref } from '@/lib/utils';
+import { cn, buildMatchHref, buildPlayerHref, buildTeamHref } from '@/lib/utils';
+import { usePlayerProfile } from '@/contexts/player-profile-context';
+import type { SearchEntry } from '@/app/api/search-index/route';
 
 type SeriesLite = { name: string; seriesId: string; dateRange: string; category: string };
 
@@ -42,15 +44,18 @@ export function CommandPaletteTrigger({ className }: { className?: string }) {
 
 type Item = {
     id: string;
-    kind: 'match' | 'series' | 'recent-match' | 'recent-series' | 'recent-player';
+    kind: 'match' | 'series' | 'recent-match' | 'recent-series' | 'recent-player' | 'player' | 'team';
     title: string;
     subtitle?: string;
     href: string;
     group: string;
+    /** Players open in the profile popup, like everywhere else in the app. */
+    profileId?: string;
 };
 
 export default function CommandPaletteProvider({ children }: { children: React.ReactNode }) {
     const router = useRouter();
+    const { openPlayer } = usePlayerProfile();
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
     const [activeIndex, setActiveIndex] = useState(0);
@@ -61,6 +66,18 @@ export default function CommandPaletteProvider({ children }: { children: React.R
     const { history } = useRecentHistoryContext();
     const [series, setSeries] = useState<SeriesLite[]>([]);
     const seriesFetched = useRef(false);
+    const [people, setPeople] = useState<SearchEntry[]>([]);
+    const peopleFetched = useRef(false);
+
+    // Players and teams index, loaded on first open.
+    useEffect(() => {
+        if (!open || peopleFetched.current) return;
+        peopleFetched.current = true;
+        fetch('/api/search-index')
+            .then((r) => r.json())
+            .then((d: { entries?: SearchEntry[] }) => setPeople(d.entries || []))
+            .catch(() => { peopleFetched.current = false; });
+    }, [open]);
 
     // Fetch all series on first palette open (cached for the session)
     useEffect(() => {
@@ -105,9 +122,20 @@ export default function CommandPaletteProvider({ children }: { children: React.R
         return () => window.removeEventListener('keydown', onKey);
     }, []);
 
+    // "/?q=kohli" (the site's search URL) opens the palette with that query.
+    const pendingQuery = useRef<string | null>(null);
+    useEffect(() => {
+        const q = new URLSearchParams(window.location.search).get('q');
+        if (q) {
+            pendingQuery.current = q.slice(0, 80);
+            setOpen(true);
+        }
+    }, []);
+
     useEffect(() => {
         if (open) {
-            setQuery('');
+            setQuery(pendingQuery.current ?? '');
+            pendingQuery.current = null;
             setActiveIndex(0);
             // Skip auto-focus on mobile viewports so the soft keyboard doesn't pop up
             const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
@@ -154,7 +182,7 @@ export default function CommandPaletteProvider({ children }: { children: React.R
             const href =
                 h.type === 'match' ? buildMatchHref(h.id, h.title) :
                     h.type === 'series' ? `/series/${h.id}/${h.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}` :
-                        `/compare?p1=${encodeURIComponent(h.id)}&name1=${encodeURIComponent(h.title)}`;
+                        buildPlayerHref(h.id, h.title);
             out.push({
                 id: `hist-${h.type}-${h.id}`,
                 kind,
@@ -162,6 +190,7 @@ export default function CommandPaletteProvider({ children }: { children: React.R
                 subtitle: h.subtitle,
                 href,
                 group: 'Recent',
+                ...(h.type === 'player' ? { profileId: h.id } : {}),
             });
         });
 
@@ -171,11 +200,34 @@ export default function CommandPaletteProvider({ children }: { children: React.R
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
         if (!q) return items;
-        return items.filter((it) =>
+        const base = items.filter((it) =>
             it.title.toLowerCase().includes(q) ||
             (it.subtitle?.toLowerCase().includes(q) ?? false)
         );
-    }, [items, query]);
+        // Players and teams only appear once you type. Names that start with
+        // the query ("koh" -> "Virat Kohli") rank above loose matches.
+        const score = (e: SearchEntry) => {
+            const n = e.n.toLowerCase();
+            if (n.startsWith(q)) return 0;
+            if (n.split(/\s+/).some((w) => w.startsWith(q))) return 1;
+            if (n.includes(q)) return 2;
+            if (e.s.toLowerCase().includes(q)) return 3;
+            return 9;
+        };
+        const hits = people
+            .map((e) => ({ e, r: score(e) }))
+            .filter((x) => x.r < 9)
+            .sort((a, b) => a.r - b.r || a.e.n.localeCompare(b.e.n));
+        const teams: Item[] = hits.filter((x) => x.e.k === 't').slice(0, 5).map(({ e }) => ({
+            id: 'team-' + e.id, kind: 'team', title: e.n, subtitle: e.s,
+            href: buildTeamHref(e.id, e.n) || '/', group: 'Teams',
+        }));
+        const players: Item[] = hits.filter((x) => x.e.k === 'p').slice(0, 8).map(({ e }) => ({
+            id: 'player-' + e.id, kind: 'player', title: e.n, subtitle: e.s, profileId: e.id,
+            href: buildPlayerHref(e.id, e.n), group: 'Players',
+        }));
+        return [...base, ...teams, ...players];
+    }, [items, query, people]);
 
     // Group items while preserving filtered order
     const grouped = useMemo(() => {
@@ -193,7 +245,8 @@ export default function CommandPaletteProvider({ children }: { children: React.R
 
     const select = (item: Item) => {
         setOpen(false);
-        router.push(item.href);
+        if (item.profileId) openPlayer(item.profileId, item.title);
+        else router.push(item.href);
     };
 
     const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -233,7 +286,7 @@ export default function CommandPaletteProvider({ children }: { children: React.R
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                         onKeyDown={onInputKeyDown}
-                        placeholder="Search matches, series…"
+                        placeholder="Search matches, series, players, teams…"
                         className="flex-1 bg-transparent outline-none text-sm placeholder:text-muted-foreground"
                     />
                 </div>
@@ -241,7 +294,7 @@ export default function CommandPaletteProvider({ children }: { children: React.R
                     {filtered.length === 0 && (
                         <div className="flex flex-col items-center justify-center py-10 gap-2 text-muted-foreground">
                             <Search className="w-5 h-5" />
-                            <p className="text-sm">No results for "{query}"</p>
+                            <p className="text-sm">{people.length === 0 && query.trim() ? 'Searching players and teams…' : <>No results for &quot;{query}&quot;</>}</p>
                         </div>
                     )}
                     {grouped.map(([group, groupItems]) => (

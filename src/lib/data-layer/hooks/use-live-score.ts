@@ -5,10 +5,12 @@ import type { SSEConnectionStatus, SSEMessage } from '../types';
 import { getCache } from '../cache';
 import { getScoreForMatchId } from '@/app/actions';
 
-interface UseLiveScoreOptions {
+interface UseLiveScoreOptions<T = unknown> {
   pollInterval?: number;
   useSSE?: boolean;
   enabled?: boolean;
+  /** Score already fetched on the server, so the first paint has it. */
+  initialData?: T | null;
   onUpdate?: (data: unknown) => void;
   onError?: (error: Error) => void;
 }
@@ -27,7 +29,7 @@ const SSE_RECONNECT_DELAY = 5000; // 5 seconds
 
 export function useLiveScore<T = unknown>(
   matchId: string,
-  options: UseLiveScoreOptions = {}
+  options: UseLiveScoreOptions<T> = {}
 ): UseLiveScoreResult<T> {
   const {
     pollInterval = DEFAULT_POLL_INTERVAL,
@@ -35,13 +37,14 @@ export function useLiveScore<T = unknown>(
     enabled = true,
     onUpdate,
     onError,
+    initialData = null,
   } = options;
 
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<T | null>(initialData);
+  const [loading, setLoading] = useState(!initialData);
   const [error, setError] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<SSEConnectionStatus>('connecting');
-  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(initialData ? Date.now() : null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);

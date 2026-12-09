@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { pickMatch, type MatchKind, type StoryMatch } from '@/lib/story-match';
 import { ArrowLeft, Bookmark, Newspaper, Share2, Clock } from 'lucide-react';
-import { getCricketNews, getAltUpstreamNewsShell, getPlayerProfile } from '@/app/actions';
+import { useVisibleInterval } from '@/hooks/use-visible-interval';
+import { getCricketNews, getAltUpstreamNewsShell, getPlayerProfile, getMatchSquads } from '@/app/actions';
 import type { NewsArticle, NewsItem, NewsBlock, LiveMatch, PlayerProfile } from '@/app/actions';
 import MatchCard from '@/components/match-card';
 import PlayerProfileDisplay from '@/components/player-profile';
@@ -13,24 +15,28 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ThemeToggle } from '@/components/theme-toggle';
-import { buildNewsHref, buildTeamHref, buildSeriesHref, buildMatchHref, toFaceCroppedThumb } from '@/lib/utils';
+import { cn, buildNewsHref, buildTeamHref, buildSeriesHref, buildMatchHref, toFaceCroppedThumb } from '@/lib/utils';
 import { NEWS_ARTICLE_BASE_URLS } from '@/lib/upstream';
 import { parseJinaArticle, extractJinaLdImages, LAZY_IMAGE_SENTINEL } from '@/lib/parse-jina-article';
 
-export default function NewsArticleClient() {
+export type ArticleShell = { article: NewsArticle; related: NewsItem[]; feedHero?: string; storyMatch?: StoryMatch | null };
+
+export default function NewsArticleClient({ initial }: { initial?: ArticleShell | null }) {
     const router = useRouter();
     const params = useParams();
     const id = Array.isArray(params.id) ? params.id[0] : (params.id as string);
     const slug = Array.isArray(params.slug) ? params.slug[0] : (params.slug as string);
 
-    const [article, setArticle] = useState<NewsArticle | null>(null);
-    const [loading, setLoading] = useState(true);
+    // The server sends the shell (title, standfirst, hero), so it paints with
+    // the HTML instead of after a client round-trip.
+    const [article, setArticle] = useState<NewsArticle | null>(initial?.article ?? null);
+    const [loading, setLoading] = useState(!initial);
     const [error, setError] = useState<string | null>(null);
-    const [related, setRelated] = useState<NewsItem[]>([]);
+    const [related, setRelated] = useState<NewsItem[]>(initial?.related ?? []);
     // Fallback hero image from the RSS feed (a proper .jpg from the news image
     // CDN) for stories whose scraped heroImageUrl is a video thumbnail that
     // Next.js Image can't render (no file extension, no MIME sniff).
-    const [feedHeroImage, setFeedHeroImage] = useState<string | undefined>(undefined);
+    const [feedHeroImage, setFeedHeroImage] = useState<string | undefined>(initial?.feedHero);
     // True while the client-side reader is fetching + parsing the body after
     // the server scrape returned empty. Used to swap the empty body area for a
     // skeleton so the reader sees progress, not a blank space.
@@ -69,6 +75,8 @@ export default function NewsArticleClient() {
     // exclusively from the reader effect below. This effect gets the shell up
     // instantly; the reader effect fills in the body.
     useEffect(() => {
+        // Server already provided this article's shell.
+        if (initial && initial.article.id === id && origin === 'news') return;
         // Reset per-article state at the top so an in-flight client-side
         // navigation can't render stale content or an error from the
         // previous article while the new fetch is still running.
@@ -125,8 +133,10 @@ export default function NewsArticleClient() {
     // from datacenter IPs. The reader runs from the viewer's residential IP
     // so it returns the full article. Blocks, paragraphs, hero caption and
     // read-time are all sourced from this response — no server-side merge.
+    const hasArticle = !!article;
+    const hasBody = (article?.blocks?.length ?? 0) > 0;
     useEffect(() => {
-        if (!article) return;
+        if (!hasArticle || hasBody) return;
         if (!slug) return;
         // Series-origin articles already carry their full body from the
         // server-side shell — no browser-side reader pass needed.
@@ -137,6 +147,30 @@ export default function NewsArticleClient() {
         let cancelled = false;
         setBodyScraping(true);
         (async () => {
+            // Fast path: the server builds and caches the body (and has usually
+            // started on it while this page was rendering).
+            try {
+                const r = await fetch(`/api/news/body?id=${encodeURIComponent(id)}&slug=${encodeURIComponent(slug)}`);
+                if (r.ok) {
+                    const body = await r.json();
+                    if (cancelled) return;
+                    if (body?.blocks?.length) {
+                        setArticle(prev => prev ? {
+                            ...prev,
+                            blocks: body.blocks,
+                            paragraphs: body.paragraphs,
+                            wordCount: body.wordCount,
+                            readTimeMinutes: body.readTimeMinutes,
+                            heroImageUrl: prev.heroImageUrl || body.heroImageUrl,
+                            heroImageCaption: body.heroImageCaption,
+                            tags: prev.tags?.length ? prev.tags : storyTagsToArticleTags(body.tags),
+                        } : prev);
+                        setBodyScraping(false);
+                        return;
+                    }
+                }
+            } catch { /* fall back to the browser reader below */ }
+            if (cancelled) return;
             const bases = NEWS_ARTICLE_BASE_URLS.map(base => `${base}/story/${slug}-${id}`);
             try {
                 for (const target of bases) {
@@ -202,10 +236,22 @@ export default function NewsArticleClient() {
                 if (!cancelled) setBodyScraping(false);
             }
         })();
-        return () => { cancelled = true; };
-    }, [article, id, slug, origin]);
+        return () => {
+            cancelled = true;
+            // Let a re-run (React dev double-mount, fast navigation) try again
+            // instead of skipping and leaving the skeleton up forever.
+            enrichedRef.current = null;
+        };
+    }, [hasArticle, hasBody, id, slug, origin]);
 
     const publishedLabel = article?.publishedAt ? formatDate(article.publishedAt) : null;
+    const storyMatch = useStoryMatch(article
+        ? [article.title, article.description, ...(article.paragraphs || []).slice(0, 3), ...((article.tags || []).map((t) => t.label))].filter(Boolean).join(' ')
+        : '', initial?.storyMatch ?? null);
+    // Story tags carry the source site's ids; map them to Inningz players,
+    // teams and matches so tags and in-text names link into the app.
+    const resolvedTags = useResolvedTags(article?.tags, storyMatch);
+    const articleWithTags = article ? { ...article, tags: resolvedTags } : null;
 
     return (
         <div className="min-h-screen">
@@ -367,15 +413,16 @@ export default function NewsArticleClient() {
                                 fallbackParagraphs={article.paragraphs}
                                 bodyLoading={bodyScraping}
                                 provisionalLede={article.description}
-                                entities={buildLinkableEntities(article)}
-                                matchContext={{ tags: article.tags, title: article.title }}
+                                entities={buildLinkableEntities(articleWithTags)}
                             />
 
-                            {/* Match context moved inline — `InlineMatchCard`
-                                now renders after the first prose paragraph
-                                inside `ArticleBody` so the reader sees the
-                                fixture at eye level, not after scrolling to
-                                the very bottom of the article. */}
+                            {/* The match this story is about. Phones: after the
+                                story. Desktop: in the sticky rail instead. */}
+                            {storyMatch && (
+                                <div className="lg:hidden mt-10 pt-6 border-t border-border/60">
+                                    <StoryMatchPanel hit={storyMatch} />
+                                </div>
+                            )}
 
                             {(() => {
                                 // Resolve each tag into either an in-app route
@@ -385,7 +432,7 @@ export default function NewsArticleClient() {
                                 type ResolvedTag =
                                     | { kind: 'link'; label: string; href: string }
                                     | { kind: 'player'; label: string; profileId: string };
-                                const resolvedTags: ResolvedTag[] = (article.tags ?? [])
+                                const tagActions: ResolvedTag[] = (resolvedTags ?? [])
                                     .map((t): ResolvedTag | null => {
                                         const tag = t as { label?: string; href?: string };
                                         const label = tag.label ?? '';
@@ -393,7 +440,7 @@ export default function NewsArticleClient() {
                                         return resolveTagAction({ label, href: tag.href });
                                     })
                                     .filter((t): t is ResolvedTag => t !== null);
-                                if (resolvedTags.length === 0) return null;
+                                if (tagActions.length === 0) return null;
                                 const pillClasses = 'inline-flex items-center rounded-full border border-border bg-muted/40 px-3 py-1 text-xs text-foreground hover:border-primary/60 hover:text-primary transition-colors';
                                 return (
                                     <div className="mt-10 pt-6 border-t border-border/60">
@@ -401,7 +448,7 @@ export default function NewsArticleClient() {
                                             Tags
                                         </h3>
                                         <div className="flex flex-wrap gap-2">
-                                            {resolvedTags.map((t) => (
+                                            {tagActions.map((t) => (
                                                 t.kind === 'link' ? (
                                                     <Link key={t.label} href={t.href} className={pillClasses}>
                                                         {t.label}
@@ -428,7 +475,15 @@ export default function NewsArticleClient() {
                         </article>
 
                         <aside className="hidden lg:block">
-                            <div className="sticky top-24">
+                            <div className="sticky top-24 h-[calc(100vh-7rem)] flex flex-col">
+                                {storyMatch && (
+                                    <div className="shrink-0 mb-6 pb-6 border-b border-border/60">
+                                        <StoryMatchPanel hit={storyMatch} />
+                                    </div>
+                                )}
+                                {/* The match stays put; only the story list scrolls,
+                                    fading out at the bottom so more is implied. */}
+                                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1 pb-10 side-rail-scroll">
                                 {/* Sidebar shows Related (contextual to this article). If the
                                     upstream had no Related widget on this story, fall back to
                                     the RSS "More Stories" so the column is never empty. */}
@@ -509,6 +564,7 @@ export default function NewsArticleClient() {
                                         </ul>
                                     </>
                                 )}
+                                </div>
                             </div>
                         </aside>
 
@@ -575,6 +631,8 @@ function resolveTagAction(tag: { label: string; href?: string }): ResolvedTagAct
         return h ? { kind: 'link', label: tag.label, href: h } : null;
     }
     // /live-cricket-scores/{id}/{slug}  →  /match/{id}/{slug}
+    // Names we couldn't map to an id open the search with that name.
+    if (href.startsWith('/?q=')) return { kind: 'link', label: tag.label, href };
     const matchM = href.match(/^\/live-cricket-scores\/(\d+)\b/);
     if (matchM) return { kind: 'link', label: tag.label, href: buildMatchHref(matchM[1], tag.label) };
     return null;
@@ -866,7 +924,7 @@ function linkEntities(html: string, entities: LinkableEntity[], seen: Set<string
     return out;
 }
 
-function ArticleBody({ blocks, fallbackParagraphs, bodyLoading, provisionalLede, entities, matchContext }: { blocks: NewsBlock[]; fallbackParagraphs: string[]; bodyLoading?: boolean; provisionalLede?: string; entities?: LinkableEntity[]; matchContext?: { tags: NewsArticle['tags']; title: string } }) {
+function ArticleBody({ blocks, fallbackParagraphs, bodyLoading, provisionalLede, entities, matchContext }: { blocks: NewsBlock[]; fallbackParagraphs: string[]; bodyLoading?: boolean; provisionalLede?: string; entities?: LinkableEntity[]; matchContext?: { tags: NewsArticle['tags']; title: string; text?: string } }) {
     // While the client-side reader fetch is in flight, prefer to show the
     // RSS/shell description as a real lede paragraph rather than gray bars —
     // the reader lands in ~2-4s and staring at skeleton for that long makes
@@ -1104,14 +1162,7 @@ function ArticleBody({ blocks, fallbackParagraphs, bodyLoading, provisionalLede,
                         dangerouslySetInnerHTML={{ __html: finalHtml }}
                     />
                 );
-                if (i === firstProseIdx && matchContext) {
-                    return (
-                        <React.Fragment key={i}>
-                            {paragraph}
-                            <InlineMatchCard tags={matchContext.tags} title={matchContext.title} />
-                        </React.Fragment>
-                    );
-                }
+
                 return paragraph;
             })}
         </div>
@@ -1196,57 +1247,161 @@ function BookmarkButton({ article }: { article: NewsArticle | null }) {
 // the wrong Indian match into a story that just mentions "India" once.
 // Live matches win over upcoming so a story about a currently-live series
 // always surfaces the live scorecard.
-function InlineMatchCard({ tags, title }: { tags: NewsArticle['tags']; title: string }) {
-    const [state, setState] = useState<{ match: LiveMatch; kind: 'live' | 'upcoming' } | null>(null);
-    useEffect(() => {
-        (async () => {
-            try {
-                const { getLiveMatches, getUpcomingMatches } = await import('@/app/actions');
-                const [live, upcoming] = await Promise.all([
-                    getLiveMatches().catch(() => null),
-                    getUpcomingMatches().catch(() => null),
-                ]);
-                const searchable = (title + ' ' + (tags?.map(t => t.label).join(' ') || '')).toLowerCase();
-                const teamMatchScore = (m: LiveMatch) => {
-                    const names = (m.teams || []).map(t => (t.name || '').toLowerCase());
-                    return names.reduce((n, name) => n + (name && searchable.includes(name) ? 1 : 0), 0);
-                };
-                let best: { match: LiveMatch; kind: 'live' | 'upcoming'; score: number } | null = null;
-                for (const m of live?.matches || []) {
-                    const s = teamMatchScore(m);
-                    if (s >= 2 && (!best || s > best.score)) best = { match: m, kind: 'live', score: s };
-                }
-                if (!best) {
-                    for (const m of upcoming?.matches || []) {
-                        const s = teamMatchScore(m);
-                        if (s >= 2 && (!best || s > best.score)) best = { match: m, kind: 'upcoming', score: s };
-                    }
-                }
-                if (best) setState({ match: best.match, kind: best.kind });
-            } catch { /* upstream not reachable — skip the widget */ }
-        })();
-    }, [tags, title]);
-    if (!state) return null;
+
+
+// The three match lists, fetched once per page view and reused while the
+// story text grows (shell first, then the full body).
+let listsPromise: Promise<Record<MatchKind, LiveMatch[]>> | null = null;
+function loadMatchLists(fresh = false) {
+    if (fresh || !listsPromise) {
+        listsPromise = import('@/app/actions').then(async ({ getLiveMatches, getRecentMatches, getUpcomingMatches }) => {
+            const [live, recent, upcoming] = await Promise.all([
+                getLiveMatches().catch(() => null),
+                getRecentMatches().catch(() => null),
+                getUpcomingMatches().catch(() => null),
+            ]);
+            return { live: live?.matches || [], result: recent?.matches || [], upcoming: upcoming?.matches || [] };
+        });
+    }
+    return listsPromise;
+}
+
+function useStoryMatch(searchable: string, initial: StoryMatch | null = null): StoryMatch | null {
+    const [hit, setHit] = useState<StoryMatch | null>(initial);
+    const load = React.useCallback(async (fresh = false) => {
+        if (!searchable) return;
+        try {
+            const found = pickMatch(searchable, await loadMatchLists(fresh));
+            if (found) setHit(found);
+        } catch { /* upstream not reachable: no card */ }
+    }, [searchable]);
+    // The server usually found it already; only look when it didn't.
+    useEffect(() => { if (!initial) load(); }, [load, initial]);
+    // Keep a live score moving while the story is open.
+    useVisibleInterval(() => { if (hit?.kind === 'live') load(true); }, 30000);
+    return hit;
+}
+
+function StoryMatchPanel({ hit }: { hit: StoryMatch }) {
+    const { match, kind } = hit;
+    const href = buildMatchHref(match.matchId, match.title);
+    const status = kind === 'live' ? 'Live' : kind === 'result' ? 'Result' : 'Coming up';
+    // One tap to the part of the match people want next.
+    const actions: { label: string; tab?: string }[] =
+        kind === 'upcoming'
+            ? [{ label: 'Match centre' }, { label: 'Squads', tab: 'squads' }]
+            : [
+                  { label: 'Scorecard', tab: 'scorecard' },
+                  { label: kind === 'live' ? 'Live commentary' : 'Commentary' },
+                  { label: 'Report', tab: 'report' },
+              ];
     return (
-        <figure className="my-7 md:my-9 -mx-4 md:mx-0">
-            <div className="px-4 md:px-0 mb-3 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest">
-                {state.kind === 'live' ? (
-                    <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" aria-hidden />
-                        <span className="text-red-500 dark:text-red-400">Live now</span>
-                    </>
-                ) : (
-                    <>
-                        <Clock className="w-3 h-3 text-primary" aria-hidden />
-                        <span className="text-primary">Coming up</span>
-                    </>
-                )}
-                <span aria-hidden className="text-muted-foreground/40">·</span>
-                <span className="text-muted-foreground">Referenced in this story</span>
+        <section aria-label="The match in this story">
+            <div className="mb-4 flex items-baseline justify-between gap-3">
+                <h3 className="font-display text-lg md:text-xl tracking-tight text-foreground">The match</h3>
+                <span className={cn('text-xs font-medium', kind === 'live' ? 'text-red-500 dark:text-red-400' : 'text-muted-foreground')}>
+                    {status}
+                </span>
             </div>
-            <div className="max-w-md mx-4 md:mx-0">
-                <MatchCard match={state.match} header="none" />
+            <MatchCard match={match} header="none" />
+            <div className="mt-3 grid gap-2" style={{ gridTemplateColumns: `repeat(${actions.length}, minmax(0, 1fr))` }}>
+                {actions.map((a) => (
+                    <Link
+                        key={a.label}
+                        href={a.tab ? `${href}?tab=${a.tab}` : href}
+                        className="h-9 rounded-xl border border-border bg-muted/40 hover:bg-muted hover:border-primary/50 text-[12px] font-medium inline-flex items-center justify-center text-center px-2 transition-colors"
+                    >
+                        {a.label}
+                    </Link>
+                ))}
             </div>
-        </figure>
+        </section>
     );
+}
+
+// ---- Story tags from the reader -------------------------------------------
+// The reader gives each tag a label and a kind but no usable id (its ids are
+// the source site's). They travel as `inningz:<kind>` and are mapped to app
+// routes by useResolvedTags once we know the players and teams in play.
+
+type StoryTag = { label: string; kind: 'player' | 'team' | 'match' | 'series' };
+
+function storyTagsToArticleTags(tags?: StoryTag[]): NewsArticle['tags'] {
+    return (tags || []).map((t) => ({ label: t.label, href: `inningz:${t.kind}` }));
+}
+
+const slugify = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+type NameIndex = { players: Map<string, string>; teams: Map<string, string> };
+let searchIndexPromise: Promise<NameIndex> | null = null;
+function loadSearchIndex(): Promise<NameIndex> {
+    searchIndexPromise ??= fetch('/api/search-index')
+        .then((r) => r.json())
+        .then((d: { entries?: { k: 'p' | 't'; id: string; n: string }[] }) => {
+            const idx: NameIndex = { players: new Map<string, string>(), teams: new Map<string, string>() };
+            for (const e of d.entries || []) (e.k === 'p' ? idx.players : idx.teams).set(norm(e.n), e.id);
+            return idx;
+        })
+        .catch(() => {
+            searchIndexPromise = null;
+            return { players: new Map<string, string>(), teams: new Map<string, string>() };
+        });
+    return searchIndexPromise;
+}
+
+function useResolvedTags(tags: NewsArticle['tags'] | undefined, storyMatch: StoryMatch | null): NewsArticle['tags'] {
+    const needs = (tags || []).some((t) => t.href?.startsWith('inningz:'));
+    const matchId = storyMatch?.match.matchId;
+    const [names, setNames] = useState<NameIndex | null>(null);
+
+    useEffect(() => {
+        if (!needs) return;
+        let alive = true;
+        (async () => {
+            const [index, squads] = await Promise.all([
+                loadSearchIndex(),
+                matchId ? getMatchSquads(matchId).catch(() => null) : Promise.resolve(null),
+            ]);
+            // This match's squads cover players the rankings don't (women's,
+            // associates, debutants).
+            const players = new Map<string, string>(index.players);
+            const sq = squads?.success ? squads.squads : null;
+            for (const team of sq ? [sq.team1, sq.team2] : []) {
+                for (const pl of [...team.playingXI, ...team.bench]) {
+                    if (pl.profileId) players.set(norm(pl.name.replace(/\(.*?\)/g, '')), pl.profileId);
+                }
+            }
+            if (alive) setNames({ players, teams: index.teams });
+        })();
+        return () => { alive = false; };
+    }, [needs, matchId]);
+
+    return useMemo(() => {
+        if (!tags?.length || !needs) return tags || [];
+        const m = storyMatch?.match;
+        return tags.map((t) => {
+            if (!t.href?.startsWith('inningz:')) return t;
+            const kind = t.href.slice('inningz:'.length);
+            const key = norm(t.label);
+            const search = `/?q=${encodeURIComponent(t.label)}`;
+            if (kind === 'player') {
+                const id = names?.players.get(key);
+                return { label: t.label, href: id ? `/profiles/${id}/${slugify(t.label)}` : search };
+            }
+            if (kind === 'team') {
+                const fromMatch = m?.teams.find((x) => norm(x.name) === key && x.teamId);
+                const id = fromMatch?.teamId ?? names?.teams.get(key);
+                if (id) return { label: t.label, href: `/cricket-team/${slugify(t.label)}/${id}` };
+                return buildTeamHref(undefined, t.label) ? { label: t.label, href: buildTeamHref(undefined, t.label)! } : { label: t.label, href: search };
+            }
+            if (kind === 'match' && m) {
+                return { label: t.label, href: `/live-cricket-scores/${m.matchId}/${slugify(m.title)}` };
+            }
+            if (kind === 'series' && m?.seriesUrl) {
+                return { label: m.seriesName || t.label, href: m.seriesUrl.replace(/^https?:\/\/[^/]+/, '') };
+            }
+            return { label: t.label, href: undefined };
+        });
+    }, [tags, needs, names, storyMatch]);
 }

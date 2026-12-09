@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { useVisibleInterval } from '@/hooks/use-visible-interval';
 import Link from 'next/link';
 import Image from 'next/image';
 import {
@@ -138,9 +139,19 @@ export default function HomeDashboard() {
     };
 
     fetchData();
-    const interval = setInterval(fetchData, 30000);
-    return () => clearInterval(interval);
   }, []);
+
+  // Live scores move; recent and upcoming lists barely do. Refresh live every
+  // 30s and the rest every 5 minutes, and only while the tab is visible.
+  useVisibleInterval(async () => {
+    const r = await getLiveMatches();
+    if (r.success && r.matches) setLiveMatches(r.matches);
+  }, 30000);
+  useVisibleInterval(async () => {
+    const [recent, upcoming] = await Promise.all([getRecentMatches(), getUpcomingMatches()]);
+    if (recent.success && recent.matches) setRecentMatches(recent.matches);
+    if (upcoming.success && upcoming.matches) setUpcomingMatches(upcoming.matches);
+  }, 300000);
 
   // Fetch rankings when format changes — they don't refresh per second so no polling
   useEffect(() => {
@@ -501,7 +512,7 @@ function TeamRankingsWidget({
       ) : (
         <ul className="space-y-1.5">
           {entries.map((t) => (
-            <TeamRankingRow key={t.teamId} entry={t} accentBg={cfg.ring} />
+            <TeamRankingRow key={t.teamId} entry={t} accentBg={cfg.ring} format={format} />
           ))}
         </ul>
       )}
@@ -509,11 +520,11 @@ function TeamRankingsWidget({
   );
 }
 
-function TeamRankingRow({ entry, accentBg }: { entry: TeamRankingEntry; accentBg: string }) {
+function TeamRankingRow({ entry, accentBg, format }: { entry: TeamRankingEntry; accentBg: string; format: string }) {
   return (
     <li>
       <Link
-        href={`/rankings?format=${entry.rank}&category=teams`}
+        href={`/rankings?format=${format}&category=teams`}
         className="w-full flex items-center gap-2.5 py-1 px-1 rounded-lg hover:bg-muted/40 transition-colors -mx-1 text-left"
       >
         <span className={`shrink-0 w-6 h-6 rounded-md flex items-center justify-center text-[11px] font-mono font-bold ${accentBg}`}>

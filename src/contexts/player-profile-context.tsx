@@ -2,7 +2,9 @@
 
 import { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { User } from 'lucide-react';
+import { User, ExternalLink } from 'lucide-react';
+import Link from 'next/link';
+import { buildPlayerHref } from '@/lib/utils';
 import { getPlayerProfile } from '@/app/actions';
 import type { PlayerProfile } from '@/app/actions';
 import PlayerProfileDisplay from '@/components/player-profile';
@@ -66,6 +68,15 @@ export function PlayerProfileProvider({ children }: { children: ReactNode }) {
                         <DialogTitle>Player Profile</DialogTitle>
                     </DialogHeader>
                     {loading && <PlayerProfileSkeleton />}
+                    {profile && profileId && (
+                        <Link
+                            href={buildPlayerHref(profileId, profile.info.name)}
+                            onClick={() => handleOpenChange(false)}
+                            className="absolute top-3 right-12 z-10 h-8 px-3 rounded-full bg-muted/80 hover:bg-muted text-xs font-medium inline-flex items-center gap-1.5"
+                        >
+                            <ExternalLink className="w-3.5 h-3.5" /> Full page
+                        </Link>
+                    )}
                     {profile && <PlayerProfileDisplay profile={profile} />}
                     {!loading && !profile && profileId && (
                         <div className="flex flex-col items-center justify-center py-14 gap-3">

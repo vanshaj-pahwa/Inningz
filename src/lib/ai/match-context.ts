@@ -81,8 +81,8 @@ export async function getMatchBrief(matchId: string): Promise<MatchBrief | null>
     if (score.recentOvers) L.push(`Recent: ${score.recentOvers}`);
   }
 
-  for (const inn of card?.innings || []) {
-    L.push(`\n## ${inn.name}: ${inn.score}`);
+  for (const [idx, inn] of (card?.innings || []).entries()) {
+    L.push(`\n## Innings ${idx + 1}, ${inn.name}: ${inn.score}`);
     L.push('Batting (R B 4s 6s SR, dismissal):');
     for (const b of inn.batsmen) {
       L.push(`- ${b.name} ${b.runs} ${b.balls} ${b.fours} ${b.sixes} ${b.strikeRate}, ${b.dismissal}`);

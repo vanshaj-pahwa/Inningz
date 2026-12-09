@@ -871,3 +871,11 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* News sidebar: a quiet scrollbar and a fade at the bottom of the story list. */
+.side-rail-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--border)) transparent;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent);
+}

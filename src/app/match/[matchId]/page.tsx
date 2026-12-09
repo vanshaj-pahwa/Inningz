@@ -1,10 +1,14 @@
 import type { Metadata } from 'next';
+import { cache } from 'react';
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import ScoreDisplay from '@/components/scraper';
 import { Button } from '@/components/ui/button';
 import JsonLd from '@/components/json-ld';
 import { getScoreForMatchId } from '@/app/actions';
+
+// Metadata and the page both need the score: fetch it once per request.
+const getScore = cache(getScoreForMatchId);
 import { buildMatchHref } from '@/lib/utils';
 import { buildMetadata, absoluteUrl, SITE_NAME } from '@/lib/seo';
 
@@ -21,7 +25,7 @@ function teamsFromTitle(title?: string): string[] {
 export async function generateMetadata({ params }: { params: Promise<Params> }): Promise<Metadata> {
   const { matchId } = await params;
   try {
-    const res = await getScoreForMatchId(matchId);
+    const res = await getScore(matchId);
     const d = res.data;
     if (!res.success || !d) {
       return buildMetadata({
@@ -82,9 +86,11 @@ export default async function MatchPage({ params }: { params: Promise<Params> })
   // Best-effort schema: rendered from a server scrape, degrades to nothing on
   // failure so the interactive client view still loads.
   let jsonLd: Record<string, unknown> | null = null;
+  let initial: Awaited<ReturnType<typeof getScoreForMatchId>>['data'] | undefined;
   try {
-    const res = await getScoreForMatchId(matchId);
+    const res = await getScore(matchId);
     const d = res.data;
+    if (res.success && d) initial = d;
     if (res.success && d) {
       const teams = teamsFromTitle(d.title);
       const startDate = d.matchStartTimestamp ? new Date(d.matchStartTimestamp).toISOString() : undefined;
@@ -113,7 +119,7 @@ export default async function MatchPage({ params }: { params: Promise<Params> })
   return (
     <main className="min-h-screen pt-4">
       {jsonLd && <JsonLd data={jsonLd} />}
-      <ScoreDisplay matchId={matchId} />
+      <ScoreDisplay matchId={matchId} initialData={initial} />
     </main>
   );
 }

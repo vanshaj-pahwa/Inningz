@@ -1,4 +1,4 @@
-const CACHE_NAME = 'inningz-v4';
+const CACHE_NAME = 'inningz-v5';
 const STATIC_ASSETS = [
   '/',
   '/icon-192.png',
@@ -36,6 +36,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Build files are content-hashed and never change: serve them from cache
+  // first so repeat visits open instantly.
+  // (Not on localhost: dev chunks are not hashed.)
+  const isDev = self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1';
+  if (!isDev && (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/fonts/'))) {
+    event.respondWith(
+      caches.match(event.request).then((hit) =>
+        hit ||
+        fetch(event.request).then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+          }
+          return response;
+        })
+      )
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then((response) => {
@@ -56,5 +76,19 @@ self.addEventListener('fetch', (event) => {
         }
         return Response.error();
       })
+  );
+});
+
+// Tapping a match alert opens (or focuses) that match.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const c of list) {
+        if (c.url.includes(url) && 'focus' in c) return c.focus();
+      }
+      return self.clients.openWindow(url);
+    })
   );
 });
