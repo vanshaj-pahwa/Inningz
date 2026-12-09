@@ -588,12 +588,28 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
     const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; seconds: number } | null>(null);
     const scoreHeroRef = useRef<HTMLDivElement>(null);
 
+    // One failed page (timeout, upstream hiccup) used to end the commentary for
+    // good. Now the list keeps asking as the reader scrolls, with a short pause
+    // between tries, and only stops after a few failures in a row.
+    const loadMoreFailuresRef = useRef(0);
+    const giveUpAfterRetries = () => {
+        loadMoreFailuresRef.current += 1;
+        if (loadMoreFailuresRef.current >= 3) {
+            lastTimestampRef.current = 0;
+            setLastTimestamp(0);
+        }
+    };
+    const loadMoreBusyRef = useRef(false);
     const loadMoreCommentary = async () => {
         const currentTimestamp = lastTimestampRef.current;
-        if (!matchId || !currentTimestamp || loadingMore || currentTimestamp === 0) return;
+        if (!matchId || !currentTimestamp || loadingMore || loadMoreBusyRef.current) return;
 
+        loadMoreBusyRef.current = true;
         setLoadingMore(true);
         try {
+            if (loadMoreFailuresRef.current > 0) {
+                await new Promise((r) => setTimeout(r, 1500 * loadMoreFailuresRef.current));
+            }
             const inningsId = data?.currentInningsId || 1;
             const result = await loadMoreCommentaryAction(matchId, currentTimestamp - 1, inningsId);
 
@@ -626,18 +642,16 @@ export default function ScoreDisplay({ matchId, initialData }: { matchId: string
                 lastTimestampRef.current = 0;
                 setLastTimestamp(0);
             } else if (!result.success) {
-                // API error - stop trying to load more
                 console.error('[Client] Load more commentary failed:', result.error);
-                lastTimestampRef.current = 0;
-                setLastTimestamp(0);
+                giveUpAfterRetries();
             }
+            if (result.success) loadMoreFailuresRef.current = 0;
         } catch (e) {
             console.error('[Client] Failed to load more commentary:', e);
-            // Stop infinite loading on exception
-            lastTimestampRef.current = 0;
-            setLastTimestamp(0);
+            giveUpAfterRetries();
         } finally {
             setLoadingMore(false);
+            loadMoreBusyRef.current = false;
         }
     };
 

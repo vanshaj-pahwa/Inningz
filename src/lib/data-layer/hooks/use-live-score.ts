@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { SSEConnectionStatus, SSEMessage } from '../types';
 import { getCache } from '../cache';
 import { getScoreForMatchId } from '@/app/actions';
+import { mergeScore } from '@/lib/score-merge';
 
 interface UseLiveScoreOptions<T = unknown> {
   pollInterval?: number;
@@ -26,6 +27,10 @@ interface UseLiveScoreResult<T> {
 
 const DEFAULT_POLL_INTERVAL = 10000; // 10 seconds
 const SSE_RECONNECT_DELAY = 5000; // 5 seconds
+// After this many failed stream connections in a row, poll instead and try
+// the stream again later.
+const SSE_MAX_FAILURES = 2;
+const SSE_RETRY_AFTER_POLLING = 60000;
 
 export function useLiveScore<T = unknown>(
   matchId: string,
@@ -45,6 +50,23 @@ export function useLiveScore<T = unknown>(
   const [error, setError] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<SSEConnectionStatus>('connecting');
   const [lastUpdated, setLastUpdated] = useState<number | null>(initialData ? Date.now() : null);
+  // Latest shown payload, so every new one is merged against it and a bad
+  // poll never replaces good data on screen.
+  const dataRef = useRef<T | null>(initialData);
+  const sseFailuresRef = useRef(0);
+  // Never merge one match into another.
+  const dataMatchRef = useRef(matchId);
+  if (dataMatchRef.current !== matchId) {
+    dataMatchRef.current = matchId;
+    dataRef.current = null;
+    sseFailuresRef.current = 0;
+  }
+  const accept = (next: T): T => {
+    const merged = mergeScore(dataRef.current, next);
+    dataRef.current = merged;
+    setData(merged);
+    return merged;
+  };
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -62,8 +84,7 @@ export function useLiveScore<T = unknown>(
       const result = await getScoreForMatchId(matchId);
       if (!mountedRef.current) return;
       if (result.success && result.data) {
-        const scoreData = result.data as T;
-        setData(scoreData);
+        const scoreData = accept(result.data as T);
         setError(null);
         setLastUpdated(Date.now());
         cache.set(cacheKey, scoreData);
@@ -116,6 +137,7 @@ export function useLiveScore<T = unknown>(
       if (mountedRef.current) {
         setConnectionStatus('connected');
         setError(null);
+        sseFailuresRef.current = 0;
 
         // Stop fallback polling if running
         if (pollTimerRef.current) {
@@ -135,14 +157,14 @@ export function useLiveScore<T = unknown>(
           case 'initial':
           case 'update':
             if (message.data) {
-              setData(message.data);
+              const merged = accept(message.data);
               setError(null);
               setLastUpdated(message.timestamp);
               setLoading(false);
 
               // Cache the result
-              cache.set(cacheKey, message.data);
-              onUpdate?.(message.data);
+              cache.set(cacheKey, merged);
+              onUpdate?.(merged);
             }
             break;
 
@@ -167,16 +189,19 @@ export function useLiveScore<T = unknown>(
       eventSourceRef.current = null;
       setConnectionStatus('disconnected');
 
-      // Try to reconnect after a delay, or fall back to polling
+      // A stream that keeps dropping (proxy, flaky network) must not leave the
+      // score frozen: after a couple of failures, poll so updates keep coming,
+      // and give the stream another go a minute later.
+      sseFailuresRef.current += 1;
+      if (sseFailuresRef.current >= SSE_MAX_FAILURES || !navigator.onLine) {
+        startFallbackPolling();
+        reconnectTimeoutRef.current = setTimeout(() => {
+          if (mountedRef.current && navigator.onLine) connectSSE();
+        }, SSE_RETRY_AFTER_POLLING);
+        return;
+      }
       reconnectTimeoutRef.current = setTimeout(() => {
-        if (mountedRef.current) {
-          // Try SSE again, or fall back to polling
-          if (navigator.onLine) {
-            connectSSE();
-          } else {
-            startFallbackPolling();
-          }
-        }
+        if (mountedRef.current) connectSSE();
       }, SSE_RECONNECT_DELAY);
     };
   }, [matchId, useSSE, cache, cacheKey, onUpdate, onError, startFallbackPolling]);
@@ -199,7 +224,8 @@ export function useLiveScore<T = unknown>(
     // Try to load from cache first
     const cached = cache.get<T>(cacheKey);
     if (cached) {
-      setData(cached.data);
+      dataRef.current = dataRef.current ? mergeScore(cached.data, dataRef.current) : cached.data;
+      setData(dataRef.current);
       setLastUpdated(cached.timestamp);
       setLoading(false);
     }

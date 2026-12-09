@@ -1,5 +1,5 @@
 import type {Metadata, Viewport} from 'next';
-import { DM_Serif_Display, DM_Sans, JetBrains_Mono } from 'next/font/google';
+import localFont from 'next/font/local';
 import './globals.css';
 import { cn } from '@/lib/utils';
 import { Toaster } from '@/components/ui/toaster';
@@ -14,22 +14,28 @@ import AppShell from '@/components/app-shell';
 import CommandPaletteProvider from '@/components/command-palette';
 import { SITE_URL, SITE_NAME, SITE_TAGLINE, DEFAULT_DESCRIPTION } from '@/lib/seo';
 
-const dmSerifDisplay = DM_Serif_Display({
-    subsets: ['latin'],
+// Fonts ship with the repo (latin subset) so a build never depends on Google
+// Fonts answering correctly. DM Sans and JetBrains Mono are variable fonts:
+// one file covers every weight.
+const dmSerifDisplay = localFont({
+    src: './fonts/dm-serif-display-400.woff2',
     variable: '--font-display',
-    weight: ['400']
+    weight: '400',
+    display: 'swap',
 });
 
-const dmSans = DM_Sans({
-    subsets: ['latin'],
+const dmSans = localFont({
+    src: './fonts/dm-sans-variable.woff2',
     variable: '--font-sans',
-    weight: ['400', '500', '600', '700']
+    weight: '100 1000',
+    display: 'swap',
 });
 
-const jetbrainsMono = JetBrains_Mono({
-    subsets: ['latin'],
+const jetbrainsMono = localFont({
+    src: './fonts/jetbrains-mono-variable.woff2',
     variable: '--font-mono',
-    weight: ['400', '500', '700']
+    weight: '100 800',
+    display: 'swap',
 });
 
 // Pin serverless functions to Mumbai so scrapes
