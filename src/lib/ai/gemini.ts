@@ -1,17 +1,20 @@
-// Thin Gemini REST client. Server-only: the API key never reaches the browser.
+// AI entry point for the routes. Text features run on Claude first and fall back to
+// Gemini when Claude fails; image artwork runs on Gemini only. Server-only: keys
+// never reach the browser.
+
+import { GeminiError, SOURCES_MARKER, parseJsonText, type ChatTurn, type Source } from './shared';
+import { claudeConfigured, generateJsonClaude, researchClaude, streamClaude } from './claude';
+
+export { GeminiError, SOURCES_MARKER, type ChatTurn, type Source };
 
 const MODEL = process.env.GEMINI_MODEL || 'gemini-4-neon';
 const THINKING_LEVEL = process.env.GEMINI_THINKING_LEVEL || 'low';
-/** Model for interactive chat. Defaults to the main model; set GEMINI_CHAT_MODEL for a faster one. */
+/** Gemini model for interactive chat. Defaults to the main model; set GEMINI_CHAT_MODEL for a faster one. */
 export const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || MODEL;
 const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
-export type ChatTurn = { role: 'user' | 'model'; text: string };
-
-export class GeminiError extends Error {
-  constructor(message: string, public status = 502) {
-    super(message);
-  }
+function geminiConfigured(): boolean {
+  return !!process.env.GEMINI_API_KEY;
 }
 
 function apiKey(): string {
@@ -19,6 +22,92 @@ function apiKey(): string {
   if (!key) throw new GeminiError('AI is not configured on the server.', 500);
   return key;
 }
+
+// ---------------------------------------------------------------------------
+// Provider order and fallback
+// ---------------------------------------------------------------------------
+
+type Provider = 'claude' | 'gemini';
+/** A provider that rejected the key or billing is skipped for a while instead of failing every request first. */
+const COOLDOWN_MS = 10 * 60 * 1000;
+const downUntil: Record<Provider, number> = { claude: 0, gemini: 0 };
+
+function available(p: Provider): boolean {
+  return (p === 'claude' ? claudeConfigured() : geminiConfigured()) && Date.now() >= downUntil[p];
+}
+
+async function withFallback<T>(run: Record<Provider, () => Promise<T>>): Promise<T> {
+  const order: Provider[] = ['claude', 'gemini'];
+  let candidates = order.filter(available);
+  // Everything is cooling down: try the configured ones anyway rather than refuse.
+  if (!candidates.length) candidates = order.filter((p) => (p === 'claude' ? claudeConfigured() : geminiConfigured()));
+  if (!candidates.length) throw new GeminiError('AI is not configured on the server.', 500);
+
+  let lastError: unknown;
+  for (const p of candidates) {
+    try {
+      return await run[p]();
+    } catch (e) {
+      lastError = e;
+      const upstream = e instanceof GeminiError ? e.upstream : undefined;
+      if (upstream === 401 || upstream === 402 || upstream === 403) downUntil[p] = Date.now() + COOLDOWN_MS;
+      console.error(`[ai] ${p} failed${upstream ? ` (${upstream})` : ''}${p !== candidates.at(-1) ? ', falling back' : ''}`);
+    }
+  }
+  throw lastError;
+}
+
+// ---------------------------------------------------------------------------
+// Public API used by the routes
+// ---------------------------------------------------------------------------
+
+/** Streams the answer as plain UTF-8 text. */
+export function streamGemini(
+  system: string,
+  turns: ChatTurn[],
+  opts: { search?: boolean; model?: string } = {}
+): Promise<ReadableStream<Uint8Array>> {
+  return withFallback({
+    claude: () => streamClaude(system, turns, { search: opts.search }),
+    gemini: () => geminiStream(system, turns, opts),
+  });
+}
+
+/**
+ * Plain-text answer grounded in a web search, plus the sources it used.
+ * Keep the prompt short and research-only: long, output-heavy instructions
+ * make the model answer from memory instead of searching.
+ */
+export function researchWithSources(
+  system: string,
+  prompt: string
+): Promise<{ text: string; sources: Source[]; searched: boolean }> {
+  return withFallback({
+    claude: () => researchClaude(system, prompt),
+    gemini: () => geminiResearch(system, prompt),
+  });
+}
+
+/** One-shot call that returns parsed JSON. */
+export async function generateJson<T>(system: string, prompt: string): Promise<T> {
+  return (await generateJsonWithSources<T>(system, prompt)).data;
+}
+
+/** JSON answer, optionally grounded in a web search; returns the cited sources too. */
+export function generateJsonWithSources<T>(
+  system: string,
+  prompt: string,
+  opts: { search?: boolean } = {}
+): Promise<{ data: T; sources: Source[] }> {
+  return withFallback({
+    claude: () => generateJsonClaude<T>(system, prompt, opts),
+    gemini: () => geminiJson<T>(system, prompt, opts),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Gemini implementation
+// ---------------------------------------------------------------------------
 
 async function call(
   method: 'streamGenerateContent?alt=sse' | 'generateContent',
@@ -60,19 +149,15 @@ async function call(
     const detail = await res.text().catch(() => '');
     console.error('[gemini]', res.status, detail.slice(0, 500));
     throw new GeminiError(
-      res.status === 429
-        ? 'AI is busy right now. Try again in a minute.'
-        : 'AI is unavailable right now. Please try again.'
+      res.status === 429 ? 'AI is busy right now. Try again in a minute.' : 'AI is unavailable right now. Please try again.',
+      502,
+      res.status
     );
   }
   return res;
 }
 
 type Part = { text?: string; thought?: boolean };
-export type Source = { title: string; url: string };
-
-/** Marker the streaming route appends before a JSON list of sources. */
-export const SOURCES_MARKER = '\n\n[[SOURCES]]';
 
 function sourcesFrom(candidate: unknown): Source[] {
   const chunks = (candidate as { groundingMetadata?: { groundingChunks?: { web?: { title?: string; uri?: string } }[] } })
@@ -90,7 +175,7 @@ function sourcesFrom(candidate: unknown): Source[] {
 }
 
 /** Streams the answer as plain UTF-8 text, dropping any "thought" parts. */
-export async function streamGemini(
+async function geminiStream(
   system: string,
   turns: ChatTurn[],
   opts: { search?: boolean; model?: string } = {}
@@ -141,15 +226,7 @@ export async function streamGemini(
   });
 }
 
-/**
- * Plain-text answer grounded in Google Search, plus the sources it used.
- * Keep the prompt short and research-only: long, output-heavy instructions
- * make the model answer from memory instead of searching.
- */
-export async function researchWithSources(
-  system: string,
-  prompt: string
-): Promise<{ text: string; sources: Source[]; searched: boolean }> {
+async function geminiResearch(system: string, prompt: string): Promise<{ text: string; sources: Source[]; searched: boolean }> {
   const res = await call('generateContent', system, [{ role: 'user', text: prompt }], { temperature: 0.2 }, true);
   const json = await res.json();
   const cand = json?.candidates?.[0];
@@ -161,17 +238,7 @@ export async function researchWithSources(
   };
 }
 
-/** One-shot call that returns parsed JSON (Gemini JSON mode). */
-export async function generateJson<T>(system: string, prompt: string): Promise<T> {
-  return (await generateJsonWithSources<T>(system, prompt)).data;
-}
-
-/** JSON mode, optionally grounded in Google Search; returns the cited sources too. */
-export async function generateJsonWithSources<T>(
-  system: string,
-  prompt: string,
-  opts: { search?: boolean } = {}
-): Promise<{ data: T; sources: Source[] }> {
+async function geminiJson<T>(system: string, prompt: string, opts: { search?: boolean } = {}): Promise<{ data: T; sources: Source[] }> {
   const res = await call(
     'generateContent',
     system,
@@ -184,17 +251,13 @@ export async function generateJsonWithSources<T>(
   const json = await res.json();
   const cand = json?.candidates?.[0];
   const parts: Part[] = cand?.content?.parts || [];
-  let text = parts.filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
-  // Plain-text answers may fence the JSON or wrap it in a sentence.
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start !== -1 && end > start) text = text.slice(start, end + 1);
-  try {
-    return { data: JSON.parse(text) as T, sources: sourcesFrom(cand) };
-  } catch {
-    throw new GeminiError('AI returned an unreadable answer. Please try again.');
-  }
+  const text = parts.filter((p) => !p.thought).map((p) => p.text || '').join('');
+  return { data: parseJsonText<T>(text), sources: sourcesFrom(cand) };
 }
+
+// ---------------------------------------------------------------------------
+// Rate limiting and images
+// ---------------------------------------------------------------------------
 
 // Best-effort per-IP limiter so a public deploy can't drain the key. In-memory,
 // so it resets per server instance; use a real limiter for heavy traffic.
@@ -209,7 +272,7 @@ export function rateLimited(request: Request, bucket: string, max: number, windo
   return recent.length > max;
 }
 
-/** Image model for AI artwork. Text models (neon) answer in text only. */
+/** Image model for AI artwork. Claude does not generate images, so this is Gemini only. */
 export const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-image';
 
 /** Generates one image from a prompt. Returns the bytes and mime type. */

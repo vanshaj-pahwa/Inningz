@@ -7,18 +7,29 @@ const BASE = (process.env.INNINGZ_URL || 'https://inningz.vercel.app').replace(/
 const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'screenshots');
 const log = (...a) => console.log('[screenshots]', ...a);
 
-// Curated match IDs — swap as matches finish. 129574 is a Test (England v NZ)
-// so the Report tab shows Win-Probability with a Draw line.
+// Curated match IDs — swap as matches finish.
 const MATCHES = {
-    test: '129574',
-    odi: '129469',       // England v India 2nd ODI
-    t20League: '150745', // Major League Cricket 2026 (USA T20 league)
-    t20i: '150986',      // Ireland v India T20I
+    test: '151217',      // Australia v New Zealand 1st Test
+    odi: '148001',       // Bangladesh v South Africa 3rd ODI
+    t20League: '175403', // Dubai Capitals v Sharjah Warriorz (ILT20)
+    t20i: '179424',      // Pakistan Women v West Indies Women 1st T20I
 };
 
-const IPL_SERIES = '9241/indian-premier-league-2026';
+const IPL_SERIES = '12037/international-league-t20-2026';
+
+// Stop before writing anything if the site is not serving the app (a paused
+// or failed deployment), so good screenshots are never replaced by an error
+// page.
+async function assertSiteUp() {
+    const res = await fetch(BASE + '/').catch((e) => ({ ok: false, status: e.message }));
+    const body = res.ok ? await res.text() : '';
+    if (!res.ok || /deployment is temporarily paused|DEPLOYMENT_NOT_FOUND|This page could not be found/i.test(body)) {
+        throw new Error(`${BASE} is not serving the app (${res.status}). Nothing was captured.`);
+    }
+}
 
 async function main() {
+    await assertSiteUp();
     await mkdir(OUT, { recursive: true });
     const browser = await chromium.launch();
     const ctx = await browser.newContext({

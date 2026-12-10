@@ -1,6 +1,6 @@
 # Inningz
 
-Inningz is a modern cricket web application that delivers real-time scores, full scorecards, ball-by-ball commentary, rich analytical charts, match forecasts, player profiles, and ICC rankings. Built with Next.js 15 and designed mobile-first for fans who want fast, deep match coverage without logins or ads.
+Inningz is a modern cricket web application that delivers real-time scores, full scorecards, ball-by-ball commentary, rich analytical charts, match forecasts, player profiles, ICC rankings, and an AI assistant that answers questions about the match you're watching. Built with Next.js 15 and designed mobile-first for fans who want fast, deep match coverage without logins or ads.
 
 Data is scraped on demand from publicly available Cricbuzz endpoints and rendered through a responsive, glass-card interface with six theme variants, progressive skeletons, and PWA support.
 
@@ -144,6 +144,17 @@ Every section uses a shape-matched skeleton loader while fetching, and the secti
 - Group-aware points table with team logos, matches played, wins, losses, ties, NRR, form indicators, and last-five results.
 - Top performers card showing most runs and most wickets in the tournament.
 
+### AI Assist
+
+AI features that work from the match's own data, so answers stay grounded in what actually happened.
+
+- **Ask Inningz**: an "Ask AI" chat on every match page. Ask things like "Who is winning right now, and why?" or "Where did the match turn?" and get a short answer built from the live score, scorecard, and commentary. Each answer ends with suggested follow-up questions under **Ask next**, and the assistant says so when the data doesn't cover a question rather than guessing.
+- **Turning Points**: a Report tab section where AI picks out the moments that swung the match and explains each one.
+- **Wagon wheel artwork**: a **Make AI artwork** button turns a batter's shot data into an illustration. It is labelled as illustrative; the chart above it stays the exact record.
+- **IPL auction assistant**: a chat on the IPL auction page that answers questions about each franchise's purse, gaps, and likely targets.
+
+All AI routes are rate-limited per visitor (configurable with `AI_ASK_LIMIT`, `AI_TURNING_LIMIT`, and `AI_IMAGE_LIMIT`).
+
 ### Player Profile
 
 **Overview**
@@ -217,6 +228,7 @@ Opened inside a dialog from match pages or directly from the command palette.
 | Real-time | EventSource (SSE) with polling fallback |
 | Video | HLS.js |
 | Image export | html-to-image |
+| AI | Anthropic Claude API (chat, analysis, web research), with Google Gemini as fallback and for image generation |
 
 ---
 ### No database, no auth
@@ -257,6 +269,21 @@ npm run dev
 Open `http://localhost:3000` in your browser.
 
 No environment variables or API keys are required for the core cricket functionality. An optional token is needed only if you want to proxy ICC live streams through the app; see the stream fetcher in `src/lib/stream-fetcher.ts`.
+
+The text AI features (Ask Inningz, Turning Points, the auction assistant) run on Claude first and fall back to Gemini if Claude fails. Wagon wheel artwork needs Gemini, since it generates images. Add one or both keys to `.env.local`:
+
+```bash
+ANTHROPIC_API_KEY=your-key   # Claude, used first
+GEMINI_API_KEY=your-key      # Gemini, fallback and image artwork
+# Optional: override the models used
+CLAUDE_MODEL=...         # reports and research (default claude-opus-5-5)
+CLAUDE_CHAT_MODEL=...    # live chat (default claude-sonnet-5-5)
+GEMINI_MODEL=...
+GEMINI_CHAT_MODEL=...
+GEMINI_IMAGE_MODEL=...
+```
+
+Without any key the rest of the app works as normal; the AI panels show "AI is not configured on the server."
 
 ---
 
