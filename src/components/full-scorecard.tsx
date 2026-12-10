@@ -560,7 +560,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                         Partnerships
                                                     </CardTitle>
                                                 </CardHeader>
-                                                <CardContent className="grid gap-2 md:gap-3 p-2 md:p-4">
+                                                <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-2 md:gap-3 p-2 md:p-4">
                                                     {inning.partnerships.map((partnership, i) => {
                                                         // 50 and 100 stands get the same tags as batting milestones.
                                                         const total = parseInt(String(partnership.totalRuns), 10) || 0;
@@ -573,7 +573,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                                 : 'bg-muted/40 border-border'
                                                             }`}
                                                         >
-                                                            <div className="flex justify-between items-start mb-2 md:mb-3 gap-2">
+                                                            <div className="flex justify-between items-start gap-2">
                                                                 <div className="flex-1 min-w-0 flex items-center gap-2 md:gap-2.5">
                                                                     <PlayerAvatar name={partnership.bat1Name} src={photoFor(partnership.bat1Name)} size={40} />
                                                                     <div className="min-w-0">
@@ -627,7 +627,7 @@ export default function FullScorecardDisplay({ matchId }: { matchId: string }) {
                                                         Fall of Wickets
                                                     </CardTitle>
                                                 </CardHeader>
-                                                <CardContent className="grid gap-2 md:gap-3 p-2 md:p-4">
+                                                <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-2 md:gap-3 p-2 md:p-4">
                                                     {inning.fallOfWickets.map((fow, i) => (
                                                         <div key={i}
                                                             className="flex justify-between items-center gap-2 md:gap-4 p-2 md:p-3 rounded-lg bg-muted/30 hover:bg-muted/40 transition-colors"
